@@ -8,7 +8,7 @@ reasoning:
     base_url: http://localhost:11434/v1
     model: qwen2.5:7b-instruct # stable Flash model named in Google's OpenAI-compatibility docs (checked 2026-12-05); free-tier access is per key and unverified here
     api_key_env: LLM_API_KEY   # name of the environment variable that holds the key; the key is NEVER in this file or anywhere in the repo
-    timeout_seconds: 15
+    timeout_seconds: 90        # a local 7B model on CPU/laptop GPU can take well over 15 s per call; the breaker below still opens on repeated timeouts
     temperature: 0
     response_format: json_object   # json_object | none: asks the provider for JSON; the schema check in code is what is enforced
     circuit_breaker:           # outbound adapter protection: this many consecutive failures or timeouts open it; calls then go straight to rules
