@@ -4,12 +4,22 @@ spring:
   profiles:
     default: api          # run with no profile = api; use --spring.profiles.active=worker for the worker
   datasource:
-    url: jdbc:postgresql://${DB_HOST:localhost}:${DB_PORT:5433}/${DB_NAME:chabagan}
+    url: jdbc:postgresql://${DB_HOST:localhost}:${DB_PORT:5433}/${DB_NAME:chabagan}?reWriteBatchedInserts=true
     username: ${DB_USER:chabagan}
     password: ${DB_PASSWORD:chabagan}
   flyway:
     enabled: true
     locations: classpath:db/migration
+  jackson:
+    property-naming-strategy: SNAKE_CASE   # API bodies are snake_case (Section 12)
 
 server:
   port: ${SERVER_PORT:8001}
+
+ops:
+  fixtures:
+    dir: ${FIXTURES_DIR:fixtures}                      # replay root; a relative path is also looked up in parent folders
+  directory:
+    path: ${DIRECTORY_PATH:config/directory.yaml}      # service/object directory; re-read when the file changes
+  clock:
+    mode: ${CLOCK_MODE:fixture}                        # fixture (now = decision_time else window.end) | system

@@ -1,0 +1,26 @@
+# Service and control-plane object directory (statement Section 3).
+# Ingest flags any service or mesh object that is not listed here as unknown. Matching is exact:
+# fx-rates-service and fx-rates-cache are different services and are never mapped to each other.
+# A directory inside a fixture's own context (context.services) overrides the services below for that fixture.
+# The path is configurable (ops.directory.path / DIRECTORY_PATH) and the file is re-read when it changes.
+services:
+  - { id: payments-api,         name: Payments API,        owner: TEAM-PAYMENTS,   edge_path: true }
+  - { id: ledger-service,       name: Ledger core,         owner: TEAM-LEDGER,     edge_path: true }
+  - { id: kyc-service,          name: Identity and KYC,    owner: TEAM-RISK,       edge_path: true }
+  - { id: fx-rates-service,     name: FX rates,            owner: TEAM-PLATFORM,   edge_path: true }
+  - { id: gateway-edge,         name: Edge gateway,        owner: TEAM-PLATFORM,   edge_path: true }
+  - { id: fx-rates-cache,       name: FX rates cache,      owner: TEAM-PLATFORM,   edge_path: false }
+  - { id: settlement-service,   name: Settlement,          owner: TEAM-SETTLEMENT, edge_path: false }
+  - { id: notification-service, name: Notifications,       owner: TEAM-PLATFORM,   edge_path: false }
+
+# A revision or change event is "known" when repository + path name a listed object (and, if it states a
+# kind and name, they match too).
+objects:
+  - { kind: DestinationRule, name: ledger-service,         repository: infra/mesh, path: destinationrules/ledger-service.yaml }
+  - { kind: DestinationRule, name: ledger-service-canary,  repository: infra/mesh, path: destinationrules/ledger-service-canary.yaml }
+  - { kind: DestinationRule, name: fx-rates-service,       repository: infra/mesh, path: destinationrules/fx-rates-service.yaml }
+  - { kind: DestinationRule, name: fx-rates-cache,         repository: infra/mesh, path: destinationrules/fx-rates-cache.yaml }
+  - { kind: DestinationRule, name: kyc-service,            repository: infra/mesh, path: destinationrules/kyc-service.yaml }
+  - { kind: VirtualService,  name: payments-to-ledger,     repository: infra/mesh, path: virtualservices/payments-to-ledger.yaml }
+  - { kind: EnvoyFilter,     name: gateway-local-ratelimit, repository: infra/mesh, path: envoyfilters/gateway-local-ratelimit.yaml }
+  - { kind: Deployment,      name: notification-service,   repository: infra/services, path: deployments/notification-service.yaml }

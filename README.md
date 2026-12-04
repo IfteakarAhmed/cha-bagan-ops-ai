@@ -52,6 +52,14 @@ cd frontend && npm install && npm run dev       # UI on http://localhost:5173, p
 
 The ArchUnit test (`app/src/test/.../ArchitectureTest.java`) fails the build if any class in `core` depends on Spring, `java.sql`, `javax.sql`, `jakarta.persistence`, or an app/adapter package.
 
+## Ingest and replay (P1)
+`POST /scenarios/replay?file=<path under fixtures/>` loads any fixture (Part I compact, `corrected/`, `advanced/`, variants) into Postgres and returns a short stable `dataset_id` (slug of the path: `corrected/scenario-A.compact.json` becomes `corrected-scenario-A`). Behaviour comes from the data, never from a scenario letter.
+- Same file content + same directory: `unchanged`. Changed content or directory: the dataset is replaced in one transaction. Duplicates (same entity + window + event) are dropped and counted; nothing else is merged.
+- Anti-corruption layer: ids derived (`REQ-00001`), offsets and OTLP nanos to UTC `Instant`, `http.status_code` to `http.response.status_code`, `Service_Name` to `service.name`. Unknown services and objects are kept verbatim and flagged (`unknown_service:<id>`, `unknown_object:...`), never mapped to a similar name. A timestamp without an offset is flagged `timestamp_ambiguous`.
+- `scenario=` on every endpoint accepts a `dataset_id`, a path, or a label that matches exactly one loaded dataset (several: `400 ambiguous_scenario`).
+- Endpoints: `GET /scenarios`, `GET /services`, `GET /observations?scenario=&kind=request|metric|log|span|revision|change`, `GET /revisions?path=`.
+- Config: `FIXTURES_DIR`, `DIRECTORY_PATH` (`config/directory.yaml`, re-read on change, no restart), `CLOCK_MODE` (`fixture` | `system`). The fixture clock returns `context.decision_time`, else `window.end`, of the last replayed fixture.
+
 ## Demo roles
 _Placeholder — seeded roles arrive with the lifecycle/API slice (P5) and the UI (P6):_ SRE on call, Platform engineer, Service owner, Engineering manager, plus the actor `auto-agent`.
 
