@@ -475,3 +475,25 @@ the full `payload`. The log is append-only; the `incidents` row is a cache of th
 - Payload: `method` = `measured` | `simulated` | `none`, `before`, `after` (errors, total, error_rate, burn_rate), `threshold_burn_below`, `post_window`, `cause_removed`, `symptom_resolved`, `reason`. `simulated` numbers come from the config-driven profile in `config/verification.yaml` and are used only when the dataset holds too little data after the change.
 - A rung that was tried and did not recover is skipped by the ladder ("already tried and did not recover"), so the same action is never proposed again.
 - `POST .../closure`: `budget_consumed_percent` is optional; when absent it is computed from the stored indicator (`budget_source: computed`).
+
+
+## C2: agent, autonomy, kill switch (additions, no new error codes)
+
+Config: `config/agent.yaml` (`reasoning`, `guardrails`, `autonomy`, `budgets`; read on change). Permissions in `config/roles.yaml`:
+`agent_run`, `set_autonomy`, `kill_switch` (the `auto_agent` role holds none of them).
+
+| Method | Path | Permission | Notes |
+|---|---|---|---|
+| GET | `/agent/status` | — | `adapter`: `configured`, `in_use` (`rules`/`llm`/`fault`), `is_language_model`, `fallback_active`, `fallback_reason`, `description`. `autonomy`: `default`, `kill_switch`, `kill_switch_source`. `budgets`, `guardrails`, `ready`. `rules` is deterministic and never labelled a language model. |
+| POST | `/incidents/{id}/agent/run` | agent_run | From ATTRIBUTED (or PLANNING). One call: read, flag untrusted text, explain, propose, submit the plan through the normal safety gate, request the action only at L3 and only if the gate allows. Returns `outcome`, **`what_i_did`** (plain text for the UI), `adapter`, `autonomy`, `plan_id`, `verdict`, `flags[]`, `steps[]`. Other states: `409 INVALID_TRANSITION`, `detail.kind` = `agent_needs_attribution` / `agent_not_applicable`. |
+| PUT | `/incidents/{id}/autonomy` | set_autonomy | `{level: L0..L3, reason}`; recorded as `autonomy_changed`. A model can never set it. |
+| POST | `/agent/kill-switch` | kill_switch | `{on, reason}`; recorded as `kill_switch_changed`. On: every incident is L0 (the run explains only, no plan). |
+
+`outcome`: `acted`, `proposed` (gate allowed but level below L3), `held_for_human`, `refused_and_escalated`, `escalated`, `observe_only`, `observe_only_kill_switch`, `blocked`, `plan_failed`, `stopped_budget`.
+
+Events (actor `agent` for steps): `agent_step` `{step, kind, tool, adapter, used, rejected_by, guardrails[], input_digest, summary, duration_ms, tokens}`,
+`agent_input_flagged` `{source, pattern, excerpt, followed:false}`, `agent_output_rejected` `{guardrail, reason, detail.fault, raw_excerpt}`,
+`agent_run_finished`, `adapter_fallback`, `autonomy_changed`, `kill_switch_changed`.
+
+Known limits (phase 1): wall-clock budget not enforced; budget breach stops the run but does not escalate; no take-over mid-run, no plan edit,
+no approval timeout; the llm adapter is untested against a live provider; scenario Q's attribution is DECLINED by the R2 pipeline, so Q cannot reach the agent end to end.

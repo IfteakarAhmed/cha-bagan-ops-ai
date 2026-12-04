@@ -278,9 +278,11 @@ public class AgentService {
                 r.said.add("I proposed " + planId + ": " + what + ". Why: " + excerpt(rationale, 200));
                 switch (verdict) {
                     case "allowed" -> {
-                        if (!level.atLeast(Level.L2) || first == null) {
+                        if (!level.atLeast(Level.L3) || first == null) {
                             outcome = "proposed";
-                            r.said.add("The gate allowed it, but this incident is at " + level + " (suggest only), so I did not execute it. A person confirms.");
+                            r.said.add("The gate allowed it, but this incident is at " + level + (level == Level.L2
+                                    ? " (act with approval): a named person must approve the exact action before it runs, so I did not execute it."
+                                    : " (suggest only), so I did not execute it. A person confirms."));
                         } else {
                             budget(r, cfg);
                             outcome = request(r, planId, first, level);

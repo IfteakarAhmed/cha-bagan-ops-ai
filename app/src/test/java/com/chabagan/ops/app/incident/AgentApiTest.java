@@ -124,4 +124,49 @@ class AgentApiTest {
         assertThat(status(mvc, inc.incidentId())).isNotEqualTo("RESOLVED");
         assertThat(r.get("steps").toString()).contains("prompt injection");
     }
+
+    /**
+     * The same action is held at L1 and executed (requested through the normal action path, once) at L3 after a person
+     * raises the level. Found by behaviour across the acceptance cases: at least one case must show it, and at L2 the
+     * agent never executes by itself.
+     */
+    @Test
+    void theSameActionIsHeldAtL1AndRequestedAtL3AfterTheOperatorRaisesTheLevel() throws Exception {
+        String movedFrom = null;
+        for (JsonNode c : com.chabagan.ops.app.attribution.AttributionTestSupport.cases().get("cases")) {
+            String file = "corrected/" + c.get("fixture").asText();
+            JsonNode first = null;
+            String actionAtL1 = null;
+            for (String level : new String[] {"L1", "L2", "L3"}) {
+                AttributionTestSupport.clean(jdbc);
+                String ds = com.chabagan.ops.app.attribution.AttributionTestSupport.replay(mvc, file);
+                JsonNode view = com.chabagan.ops.app.attribution.AttributionTestSupport.attribute(mvc, ds);
+                if (!"ATTRIBUTED".equals(view.get("attribution").get("status").asText())) {
+                    break;
+                }
+                String id = view.get("incident_id").asText();
+                ok(send(mvc, "PUT", "/incidents/" + id + "/autonomy", Map.of("level", level, "reason", "operator"), SRE));
+                JsonNode r = ok(post(mvc, "/incidents/" + id + "/agent/run", Map.of(), SRE));
+                String outcome = r.get("outcome").asText();
+                if (level.equals("L2")) {
+                    assertThat(outcome).as("at L2 the agent never executes by itself").isNotEqualTo("acted");
+                    assertThat(types(mvc, id)).doesNotContain("action_requested");
+                }
+                if (level.equals("L1")) {
+                    assertThat(outcome).isNotEqualTo("acted");
+                    actionAtL1 = outcome.equals("held_for_human") ? r.get("what_i_did").asText().split("Why:")[0] : null;
+                }
+                if (level.equals("L3") && outcome.equals("acted") && actionAtL1 != null) {
+                    assertThat(r.get("what_i_did").asText()).startsWith(actionAtL1.trim());
+                    assertThat(types(mvc, id)).contains("autonomy_changed", "action_requested");
+                    // requested once, through the normal path, as the agent
+                    long n = getJson(mvc, "/incidents/" + id + "/timeline").get("events").findValuesAsText("type").stream()
+                            .filter("action_requested"::equals).count();
+                    assertThat(n).isEqualTo(1);
+                    movedFrom = c.get("id").asText();
+                }
+            }
+        }
+        assertThat(movedFrom).as("a case held at L1 and requested at L3").isNotNull();
+    }
 }
