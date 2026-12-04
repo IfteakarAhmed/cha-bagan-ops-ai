@@ -20,6 +20,11 @@ public class ActiveScenario {
         this.datasets = datasets;
     }
 
+    /** Forgets the cached replay time (after /admin/reset the datasets it came from are gone). */
+    public void clear() {
+        now.set(null);
+    }
+
     public void set(Instant instant) {
         now.set(instant);
     }

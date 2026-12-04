@@ -68,7 +68,7 @@ class ImpactGoldenTest {
     private MvcResult patchIncident(String id, Object body, String actor) throws Exception {
         var b = patch("/incidents/" + id).contentType(MediaType.APPLICATION_JSON).content(MAPPER.writeValueAsString(body));
         if (actor != null) {
-            b.header("X-Actor", actor).header("X-Role", "operator");
+            b.header("X-Actor", actor).header("X-Role", "sre_oncall");
         }
         return mvc.perform(b).andReturn();
     }
@@ -470,19 +470,19 @@ class ImpactGoldenTest {
         // fields first: even an unknown incident answers 400 for a missing reason
         MvcResult noReason = patchIncident("INC-9999", java.util.Map.of("severity", "SEV-2"), "dana");
         assertThat(noReason.getResponse().getStatus()).isEqualTo(400);
-        assertThat(json(noReason).get("error").asText()).isEqualTo("missing_field");
+        assertThat(json(noReason).get("error").asText()).isEqualTo("INVALID_INPUT");
         assertThat(json(noReason).get("detail").get("field").asText()).isEqualTo("reason");
         assertThat(patchIncident(id, java.util.Map.of("reason", "x"), "dana").getResponse().getStatus()).isEqualTo(400);
         MvcResult unattributed = patchIncident(id, java.util.Map.of("severity", "UNATTRIBUTED", "reason", "x"), "dana");
         assertThat(unattributed.getResponse().getStatus()).isEqualTo(400);
-        assertThat(json(unattributed).get("error").asText()).isEqualTo("invalid_field");
+        assertThat(json(unattributed).get("error").asText()).isEqualTo("INVALID_INPUT");
         assertThat(patchIncident(id, java.util.Map.of("severity", "SEV-9", "reason", "x"), "dana").getResponse().getStatus()).isEqualTo(400);
         assertThat(json(patchIncident(id, java.util.Map.of("severity", "SEV-2", "reason", "x"), null)).get("detail").get("field").asText())
                 .isEqualTo("actor");
         // then identifiers
         MvcResult unknown = patchIncident("INC-9999", java.util.Map.of("severity", "SEV-2", "reason", "x"), "dana");
         assertThat(unknown.getResponse().getStatus()).isEqualTo(404);
-        assertThat(json(unknown).get("error").asText()).isEqualTo("unknown_incident");
+        assertThat(json(unknown).get("error").asText()).isEqualTo("UNKNOWN_REFERENCE");
         // nothing was recorded by the refused calls
         assertThat(jdbc.queryForObject("SELECT count(*) FROM events WHERE stream_id = ? AND type = 'severity_changed'", Integer.class,
                 "incident:" + id)).isEqualTo(1);

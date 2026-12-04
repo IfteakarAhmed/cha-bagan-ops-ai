@@ -1,0 +1,309 @@
+# API contract: incidents, lifecycle, history (slice A6)
+
+For the frontend (Jawad). Everything below was produced by the running API; the examples are real responses (long
+strings shortened with `…`). Machine-readable copy: `GET /v3/api-docs` (OpenAPI 3, springdoc). Base URL in dev:
+`http://localhost:8001` (the Vite proxy forwards it).
+
+## 1. Conventions
+
+| Topic | Rule |
+|---|---|
+| Format | JSON, `snake_case` keys everywhere. Times are ISO-8601 **UTC** (`2026-12-02T20:05:00Z`); the UI shows +06:00. |
+| Clock | Event times come from the Clock port. In replay "now" is the fixture's decision time, so all events of one scenario share it. |
+| Who | `X-Actor: <name>` (or `actor` in the body) and `X-Role: <role>`. A command with no actor is `400 INVALID_INPUT`. |
+| Role | `X-Role` takes the role **id** or its **display name**, ignoring case, spaces, dashes and underscores (`sre_oncall` = `SRE on call`). History records the canonical id. The role is read from the header only, never from a body. |
+| Reads | `GET` needs no role and no actor: status and history stay readable. |
+| Errors | Always `{ "error": "<CODE>", "message": "<readable>", "detail": { … } }`. `error` is one of the codes in §6. `detail` is an object the UI can act on; `detail.kind` is the specific old name (for example `unknown_service`) when one exists. |
+| Validation order | field presence/type → identifier resolution → idempotency → authorisation/approval → state. So a bad body on an unknown id is `400`; an unknown id with no role is `404`; a wrong role in the wrong state is `403`; a replayed action is answered `200` even if the incident has moved on. |
+| Prior state | A refused command leaves the incident as it was (`detail.prior_state_retained: true`). 409s are also recorded as an `action_refused` event (403/404/400 are not). |
+| Pipeline vs people | `GET /scenarios/{dataset}/attribution` is the pipeline: it opens the incident, runs attribution and severity and records them. Everything under `/incidents/{id}/…` is a human or agent decision. |
+
+Mapping from the UI mocks (`frontend/src/types.ts`): `id` → `incident_id`, `detected_at` → `opened_at`, `HistoryEvent.entity_id`
+is the incident id. `title` is the scenario title (null once the dataset is gone). Role display names the UI already sends work as they are.
+
+## 2. Roles and permissions (`config/roles.yaml`)
+
+| Role id | Display name | May |
+|---|---|---|
+| `sre_oncall` | SRE on call | review_attribution, patch_severity, plan, approve, execute, verify, escalate, resume, reopen, close |
+| `platform_engineer` | Platform engineer | review_attribution, patch_severity, plan, approve, execute, verify, escalate, resume, reopen, reset |
+| `service_owner` | Service owner | review_attribution |
+| `eng_manager` | Engineering manager | patch_severity, close, reopen |
+| `auto_agent` | auto-agent | plan, execute, verify, escalate. **Never approve or close.** |
+
+A 403 names the missing permission and the roles that hold it, so the UI can say who to ask.
+
+## 3. Lifecycle
+
+```
+DETECTED ─► ATTRIBUTING ─► ATTRIBUTED ─► PLANNING ─► AWAITING_APPROVAL ─► EXECUTING ─► VERIFYING ─► RESOLVED
+                │  ▲            │            │ ▲            │ reject          │            │ │
+                ▼  │ reviewer   │ (PATCH)    │ │            ▼                 │            │ └─ not recovered ─► PLANNING
+            NEEDS_REVIEW ◄──────┴────────────┼─┼──── NEEDS_REVIEW             │            │
+                                             │ │ human resumes               ▼            ▼
+   PLANNING ─► EXECUTING (nothing needs approval)  └──── ESCALATED ◄── from PLANNING, EXECUTING, VERIFYING
+   RESOLVED ─► ATTRIBUTING (reopen; the original closure is kept)
+```
+
+| From | To | Triggered by |
+|---|---|---|
+| DETECTED | ATTRIBUTING | the pipeline starts attributing |
+| ATTRIBUTING | ATTRIBUTED / NEEDS_REVIEW | attribution generated / declined |
+| NEEDS_REVIEW | ATTRIBUTING | reviewer input (`POST …/attribution`) |
+| ATTRIBUTED | PLANNING | first plan (`POST …/plans`) |
+| ATTRIBUTED | NEEDS_REVIEW | `PATCH …` with `status: NEEDS_REVIEW` (**addition**, §5) |
+| PLANNING | AWAITING_APPROVAL | a plan with an action that `requires_approval` |
+| PLANNING | EXECUTING | first action of a plan with nothing awaiting approval |
+| AWAITING_APPROVAL | EXECUTING / NEEDS_REVIEW | all needed approvals / a rejection |
+| EXECUTING | VERIFYING | the last action of the plan has run |
+| VERIFYING | RESOLVED | closure, **only** with a passed verification on record |
+| VERIFYING | PLANNING | verification with `recovered: false` |
+| PLANNING, EXECUTING, VERIFYING | ESCALATED | `POST …/escalation` |
+| ESCALATED | PLANNING | `POST …/resume` |
+| RESOLVED | ATTRIBUTING | `POST …/reopen` |
+
+Status is the *decision* state. A generated attribution does not confirm a cause and an executed action does not confirm
+a recovery: `RESOLVED` needs `recovery_verified` **and** a human `incident_resolved`. A verification belongs to one attempt:
+leaving VERIFYING (or reopening) invalidates it.
+
+## 4. Endpoints
+
+Roles are permission names from §2. "—" = no role needed.
+
+### 4.1 Reads
+
+| Method | Path | Role | Notes |
+|---|---|---|---|
+| GET | `/incidents` | — | Filters `severity`, `status`, `service` (exact match, combinable). Newest first. |
+| GET | `/incidents/{id}` | — | Row + `blast_radius`, `verification`, `closure`, `attribution`, `plans`, `indicator`, `history`. Reads from stored events; `indicator.available` is `false` (with a reason) if the dataset is gone. |
+| GET | `/incidents/{id}/timeline` | — | The incident's events, oldest first. |
+| GET | `/history/{entity_id}` | — | Same shape for an incident id, a `plan_id` or an `action_id`. Unknown id → 404 (never mapped to another). |
+
+`GET /incidents` (one item):
+```json
+[{
+  "incident_id": "INC-0001", "title": "Connection pool collapsed", "scenario": "A",
+  "service": "payments-api", "dataset_id": "corrected-scenario-A",
+  "status": "ATTRIBUTED", "severity": "SEV-1",
+  "severity_reason": "user-visible burn 142.0x (4,260 of 30,000 requests failed, 14.200%) against a 99.900% objective; fired page tier 1 (needs 14.4x, long 142.0x on 1h, short 142.0x on 5m); … a page tier fires. Decided under long_window_assumption extrapolate; under clean_prior: no tier would fire …",
+  "severity_set_by": "platform",
+  "opened_at": "2026-12-02T20:05:00Z", "opened_by": "jawad", "updated_at": "2026-12-02T20:05:00Z", "closed_at": null
+}]
+```
+
+`GET /incidents/{id}` (keys; values shortened):
+```json
+{
+  "incident_id": "INC-0001", "status": "RESOLVED", "severity": "SEV-1", "closed_at": "2026-12-02T20:05:00Z",
+  "verification": { "recovered": true, "reason": "error rate back under 0.1% for 10 minutes",
+                    "indicator": { "error_rate": 0.0004, "burn_rate": 0.4 }, "incident_id": "INC-0001", "note": "…" },
+  "closure": { "recovery": "Rolled back the DestinationRule; indicator recovered", "budget_consumed_percent": 7.1,
+               "closed_by": "maya", "verification_event_id": 3974, "incident_id": "INC-0001", "note": "…" },
+  "blast_radius": { "scope": "SERVICE_WIDE", "basis": "DestinationRule/ledger-service configures [ledger-service]: …",
+                    "routes": [{ "route": "/v1/payments/charge", "errors": 2993, "requests": 20988, "error_rate": 0.1426 }],
+                    "services": [{ "service": "ledger-service", "role": "origin", "hops": 0, "edge_path": true }], "notes": [] },
+  "attribution": { "generated": { "status": "ATTRIBUTED", "cause_kind": "CONFIG_CHANGE", "object": { "kind": "DestinationRule", "name": "ledger-service" },
+                                  "fields": [{ "field": "trafficPolicy.connectionPool.tcp.maxConnections", "previous_value": "200", "current_value": "20", "revision_id": "CFG-014" }],
+                                  "evidence": { "logs": [{ "id": "LOG-A1", "what": "…", "stand_in": false }] }, "summary": "…" },
+                   "generated_event_id": 3957, "review": null },
+  "plans": [{ "plan_id": "PLAN-001", "summary": "Restore maxConnections and http1MaxPendingRequests", "proposed_by": "auto-agent",
+              "actions": [{ "action_id": "ACT-001", "action": "roll_back", "target": "DestinationRule/ledger-service",
+                            "requires_approval": true, "ladder_level": "roll back", "approval": "approved by sre-demo", "executed": true }] }],
+  "indicator": { "available": true, "services": [{ "service": "payments-api", "edge_path": true,
+                 "indicator": { "objective": 0.999, "user_visible": { "errors": 4260, "total": 30000, "error_rate": 0.142, "burn_rate": 142 },
+                                "ladder": { "decision": { "fires": true, "fired": [ { "tier": 1, "action": "page" } ] } } } }] },
+  "history": [ /* same items as /timeline */ ]
+}
+```
+`attribution.review` is the latest human decision on the cause (null until one is made). `plans[].actions[].approval` is `none required`, `awaiting`, or `approved by <actor>` / `rejected by <actor>`.
+
+`GET /incidents/{id}/timeline` (first events; `payload` omitted here, it holds the full event body):
+```json
+{ "entity_id": "INC-0001", "events": [
+  { "id": 3955, "seq": 1, "type": "incident_detected",  "at": "2026-12-02T20:05:00Z", "actor": "jawad", "role": "sre_oncall",
+    "entity_id": "INC-0001", "note": "opened for attribution of the failures seen in dataset corrected-scenario-A", "before": null, "after": null, "idempotency_key": null },
+  { "id": 3956, "seq": 2, "type": "status_changed",    "note": "DETECTED -> ATTRIBUTING: attribution generated by the pipeline", "…": "…" },
+  { "id": 3957, "seq": 3, "type": "cause_attributed",  "note": "upstream overflow: a configured circuit-breaker limit rejected the call … DestinationRule/ledger-service …", "…": "…" },
+  { "id": 3958, "seq": 4, "type": "status_changed",    "note": "ATTRIBUTING -> ATTRIBUTED: attribution generated by the pipeline", "…": "…" } ] }
+```
+For a `status_changed` event `payload` is `{ from, to, trigger, reason, caused_by_event }`. For severity events `before`/`after` carry `{severity, severity_reason, severity_set_by}`.
+
+### 4.2 Commands
+
+All commands: `Content-Type: application/json`, `X-Role` required, actor in `X-Actor` or the body.
+Success responses share `{ incident_id, status, event: {id, type, actor, role, at}, transitions: [{from, to}] }` plus the fields shown.
+
+| Method | Path | Permission | Body (all strings unless noted) | Success | Errors |
+|---|---|---|---|---|---|
+| POST | `/incidents/{id}/attribution` | review_attribution | `decision` (`confirm`/`correct`/`decline`), and for a named cause `object_kind`, `object_name`, `field`, `change_event`, optional `previous_value`, `current_value`, `ruled_out[]`, `evidence_ids[]`, `reason` (required for correct/decline), `actor` | `{incident_id, decision, decision_state, status, event, cause, reason}` | 400, 403, 404, 409, 422 |
+| PATCH | `/incidents/{id}` | patch_severity (for `severity`), review_attribution (for `status`) | `severity` (`SEV-1`/`SEV-2`/`SEV-3`) and/or `status` (only `NEEDS_REVIEW`), `reason`, `actor`. Both together are atomic. | `{incident_id, recorded, replayed, event, before, severity, severity_reason, severity_set_by, status}` | 400, 403, 404, 409 |
+| POST | `/incidents/{id}/plans` | plan | `plan_id`, `summary`, `actions[]` (non-empty): `{action_id, action, target, requires_approval (bool), ladder_level?, reason?}` | `{…, plan_id, approval_required_for[], approver_roles[]}` | 400, 403, 404, 409, 422 |
+| POST | `/incidents/{id}/approvals` | approve | `plan_id`, `decision` (`approve`/`reject`), `action_id?` (omit to decide the whole plan), `reason` (required for reject) | `{…, plan_id, action_id, decision}` | 400, 403, 404, 409 |
+| POST | `/incidents/{id}/actions` | execute | `plan_id`, `action_id`, `action`, `target`, `idempotency_key` | `{…, plan_id, action_id, replayed, outcome}` | 400, 403, 404, 409, 422 |
+| POST | `/incidents/{id}/verification` | verify | `recovered` (bool), `reason` (required if false), `indicator?` (object) | `{…, recovered}` | 400, 403, 404, 409 |
+| POST | `/incidents/{id}/closure` | close | `recovery`, `budget_consumed_percent` (number ≥ 0) | `{…, recovery, budget_consumed_percent}` | 400, 403, 404, 409 |
+| POST | `/incidents/{id}/escalation` | escalate | `reason` | `{…}` | 400, 403, 404, 409 |
+| POST | `/incidents/{id}/resume` | resume | `reason` | `{…}` | 400, 403, 404, 409 |
+| POST | `/incidents/{id}/reopen` | reopen | `reason` | `{…}` | 400, 403, 404, 409 |
+| POST | `/admin/reset` | reset | none | `{reset, removed:{…}, next_incident_id, note}` | 403 |
+
+**Scope of plans, approvals, actions in this slice.** They record the decision, check role, idempotency, approval and
+state, and move the status. There is no recovery ladder, no safety chain (so `RECENT_HUMAN_CHANGE` is never raised yet) and no cluster
+side effect: `outcome.side_effect` says `none in this build`. R4/R5 add those behind the same endpoints. Approving a plan with
+two actions that need approval stays in AWAITING_APPROVAL until each is approved (or the whole plan is, with no `action_id`).
+The last action of a plan moves the incident EXECUTING → VERIFYING by itself.
+
+#### Real examples (one incident, scenario A, from detection to closure and reopen)
+
+`POST /incidents/INC-0001/plans` as `auto-agent` → `200`
+```json
+{ "incident_id": "INC-0001", "status": "AWAITING_APPROVAL",
+  "event": { "id": 3960, "type": "plan_proposed", "actor": "auto-agent", "role": "auto_agent", "at": "2026-12-02T20:05:00Z" },
+  "transitions": [ { "from": "ATTRIBUTED", "to": "PLANNING" }, { "from": "PLANNING", "to": "AWAITING_APPROVAL" } ],
+  "plan_id": "PLAN-001", "approval_required_for": [ "ACT-001" ], "approver_roles": [ "sre_oncall", "platform_engineer" ] }
+```
+
+`POST /incidents/INC-0001/actions` before anyone approved → `409`
+```json
+{ "error": "APPROVAL_MISSING",
+  "message": "Action ACT-001 needs approval that has not been granted; approver roles: [sre_oncall, platform_engineer]. The incident stays AWAITING_APPROVAL",
+  "detail": { "plan_id": "PLAN-001", "action_id": "ACT-001", "approver_roles": [ "sre_oncall", "platform_engineer" ],
+              "current_status": "AWAITING_APPROVAL", "prior_state_retained": true } }
+```
+
+`POST /incidents/INC-0001/approvals` `{"plan_id":"PLAN-001","decision":"approve"}` as `SRE on call` → `200`
+```json
+{ "incident_id": "INC-0001", "status": "EXECUTING",
+  "event": { "id": 3965, "type": "approval_decided", "actor": "sre-demo", "role": "sre_oncall", "at": "2026-12-02T20:05:00Z" },
+  "transitions": [ { "from": "AWAITING_APPROVAL", "to": "EXECUTING" } ], "plan_id": "PLAN-001", "action_id": null, "decision": "approve" }
+```
+
+`POST /incidents/INC-0001/actions` → `200`, then the **same body again** → `200` with `replayed: true` (the side effect and the `action_executed` event exist once; the replay is its own `action_replayed` event)
+```json
+{ "incident_id": "INC-0001", "status": "VERIFYING", "event": { "id": 3967, "type": "action_executed", "…": "…" },
+  "transitions": [ { "from": "EXECUTING", "to": "VERIFYING" } ], "plan_id": "PLAN-001", "action_id": "ACT-001", "replayed": false,
+  "outcome": { "result": "recorded", "side_effect": "none in this build: the Remediation adapter (R5) applies cluster changes" } }
+
+{ "incident_id": "INC-0001", "plan_id": "PLAN-001", "action_id": "ACT-001", "replayed": true,
+  "outcome": { "result": "recorded", "side_effect": "none in this build: …" },
+  "original_event": { "id": 3967, "type": "action_executed", "…": "…" }, "replay_event": { "id": 3969, "type": "action_replayed", "…": "…" },
+  "status": "VERIFYING" }
+```
+
+`POST /incidents/INC-0001/closure` with no verification on record → `409` (the refusal is recorded as `action_refused`)
+```json
+{ "error": "VERIFICATION_MISSING",
+  "message": "A verification that the indicator recovered must be recorded before the incident is closed. The incident stays VERIFYING",
+  "detail": { "incident_id": "INC-0001", "current_status": "VERIFYING",
+              "next_step": "POST /incidents/INC-0001/verification with recovered=true", "prior_state_retained": true } }
+```
+
+`POST /incidents/INC-0001/resume` while VERIFYING → `409`
+```json
+{ "error": "INVALID_TRANSITION",
+  "message": "The incident is VERIFYING; RESUME is not a valid transition from there. It stays VERIFYING",
+  "detail": { "incident_id": "INC-0001", "current_status": "VERIFYING", "attempted": "RESUME",
+              "allowed_now": [ "CLOSE", "ESCALATE", "NOT_RECOVERED" ], "prior_state_retained": true } }
+```
+
+`POST /incidents/INC-0001/verification` `{"recovered":true,"reason":"…","indicator":{"error_rate":0.0004,"burn_rate":0.4}}` → `200`, status stays `VERIFYING` (recovered ≠ closed)
+```json
+{ "incident_id": "INC-0001", "status": "VERIFYING", "event": { "id": 3974, "type": "recovery_verified", "…": "…" }, "transitions": [], "recovered": true }
+```
+
+`POST /incidents/INC-0001/closure` `{"recovery":"Rolled back the DestinationRule; indicator recovered","budget_consumed_percent":7.1}` as `Engineering manager` → `200`
+```json
+{ "incident_id": "INC-0001", "status": "RESOLVED",
+  "event": { "id": 3975, "type": "incident_resolved", "actor": "maya", "role": "eng_manager", "at": "2026-12-02T20:05:00Z" },
+  "transitions": [ { "from": "VERIFYING", "to": "RESOLVED" } ],
+  "recovery": "Rolled back the DestinationRule; indicator recovered", "budget_consumed_percent": 7.1 }
+```
+
+`POST /incidents/INC-0001/reopen` `{"reason":"errors came back after an hour"}` → `200`; the original `closure` stays on the incident, `closed_at` becomes `null`
+```json
+{ "incident_id": "INC-0001", "status": "ATTRIBUTING", "event": { "id": 3978, "type": "incident_reopened", "…": "…" },
+  "transitions": [ { "from": "RESOLVED", "to": "ATTRIBUTING" } ] }
+```
+
+`PATCH /incidents/INC-0001` `{"severity":"SEV-2","reason":"scoped to one customer segment"}` as `dana` → `200` (a person's severity is kept; later computations show beside it)
+```json
+{ "incident_id": "INC-0001", "recorded": true, "replayed": false,
+  "event": { "id": 3977, "type": "severity_changed", "actor": "dana", "role": "sre_oncall" },
+  "before": { "severity": "SEV-1", "severity_reason": "user-visible burn 142.0x …", "severity_set_by": "platform" },
+  "severity": "SEV-2", "severity_reason": "scoped to one customer segment", "severity_set_by": "dana", "status": "RESOLVED" }
+```
+
+`POST /admin/reset` as `Platform engineer` → `200`
+```json
+{ "reset": true, "removed": { "events": 0, "incidents": 0, "corrections": 0, "datasets": 0 }, "next_incident_id": "INC-0001",
+  "note": "Replay a scenario to load data again; nothing is reseeded." }
+```
+Reset truncates events, incidents, corrections and every replayed dataset with its observations (the append-only trigger lets
+TRUNCATE through; nothing else), and restarts the `INC-` sequence. It does not reseed: replay a scenario afterwards.
+
+### 4.3 Endpoints from earlier slices (unchanged except for error codes and the role on attribution)
+
+| Method | Path | Role | Purpose |
+|---|---|---|---|
+| GET | `/healthz`, `/readyz` | — | process / DB health |
+| GET | `/services?scenario=` | — | service directory |
+| GET | `/slo` | — | objectives, exclusions, ladder, long-window assumption |
+| PUT | `/slo` | — (not gated yet) | partial update (`objective`, `window_days`, `budgeting_method`, `service`, `exclusions`, …); recomputes from stored data |
+| GET | `/observations?scenario=&kind=&limit=&offset=` | — | request rows, metric series, logs, spans |
+| GET | `/revisions?path=&scenario=` | — | config revisions for a path |
+| GET | `/scenarios` | — | replayed datasets |
+| POST | `/scenarios/replay?file=` | — | load a fixture (`corrected/scenario-A.compact.json`) |
+| GET | `/scenarios/{dataset}/indicator?service=` | — | R1 indicator |
+| GET | `/scenarios/{dataset}/attribution` | — | R2: opens the incident, runs attribution and severity, records them (`incident_id`, `incident_status`, `attribution`, `impact`, `severity`) |
+| GET | `/scenarios/{dataset}/impact` | — | R3 impact without opening an incident |
+
+## 5. Additions beyond the statement
+
+The statement fixes the states, the history event list (§9), the roles in prose (§2) and the 12 error situations. These are the
+places this build goes past it, with the reason, so they are easy to defend:
+
+| Addition | Why |
+|---|---|
+| Event `status_changed` `{from, to, trigger, reason, caused_by_event}` | §9 says every transition is a decision recorded with before/after; one event per status change makes the status the fold of the log and makes "invalid transitions are impossible" checkable from history. |
+| Event `approval_decided` `{plan_id, action_id, decision, reason}` | §9 lists `approval_requested` but no event for the answer. |
+| Event `verification_failed` | §9 requires "a recorded reason" when a verification does not recover the indicator, and names no type; `recovery_verified` means *recovered*. |
+| Event `incident_reopened` | §9: "a reopened incident returns to ATTRIBUTING, preserving the original closure and the reason for reopening". |
+| Event `incident_resumed` (carries the escalating reason) | §9: "an escalation returns to PLANNING when a human resumes, with the escalating reason preserved". |
+| `PATCH /incidents/{id}` with `status: "NEEDS_REVIEW"` (only from ATTRIBUTED) | §11 says PATCH can "move an incident back to review", but §9 has no transition for it. This is the **only** transition outside §9. It covers a reviewer rejecting an attribution; it needs `review_attribution` and a reason, and is atomic with any severity change in the same request. |
+| Confirming an attribution does not change status | ATTRIBUTED stays ATTRIBUTED; a correction from NEEDS_REVIEW goes NEEDS_REVIEW → ATTRIBUTING → ATTRIBUTED. |
+| `POST …/escalation`, `/resume`, `/reopen` | §9 defines the transitions; §11 names no route for them. |
+| `approvals` takes only `approve` / `reject` | §9 has no AWAITING_APPROVAL → ESCALATED path, so escalation is its own endpoint from PLANNING, EXECUTING or VERIFYING. |
+| Pipeline attribution never overrides a human | Once an incident is past ATTRIBUTING (NEEDS_REVIEW, ATTRIBUTED or later) a regenerated attribution is recorded as processing state and the status stays. |
+| `budget_consumed_percent` on closure | §9 requires the closure to state the budget consumed; the caller supplies it (R5 will fill it from the indicator). |
+| Error code names | The statement writes `<CODE>`; the names in §6 are this build's catalogue. |
+
+## 6. Error codes
+
+| `error` | HTTP | When | `detail` (useful keys) |
+|---|---|---|---|
+| `INVALID_INPUT` | 400 (422 when well formed but contradicts the stored record, e.g. plan id reused, action differs from its plan, idempotency key reused for another action) | missing or wrong-typed field, bad JSON, bad parameter | `field`, `expected`, `kind` |
+| `UNKNOWN_REFERENCE` | 404 | unknown incident, plan, action, service, object, revision, scenario, path | `kind`, the id that was not found. Never replaced by a similar id. |
+| `FORBIDDEN_ROLE` | 403 | missing/unknown `X-Role`, or the role lacks the permission | `permission`, `roles_with_permission[]`, `presented_role`, `role_known` |
+| `APPROVAL_MISSING` | 409 | executing an action whose approval has not been granted | `approver_roles[]`, `plan_id`, `action_id`, `current_status` |
+| `INVALID_TRANSITION` | 409 | the command is not valid from the current status | `current_status`, `attempted`, `allowed_now[]`, `prior_state_retained` |
+| `RECENT_HUMAN_CHANGE` | 409 | the target was changed by a human too recently. **Declared; raised by the R4 safety chain, not by this slice.** | the human, the time of their change, the state left in |
+| `VERIFICATION_MISSING` | 409 | closure with no passed verification | `current_status`, `next_step` |
+| `SOURCE_UNAVAILABLE` | 503 | the store, an AI or a telemetry source is unavailable | `cause`, `kind` |
+
+The three 409s that matter for the UI are `APPROVAL_MISSING`, `INVALID_TRANSITION` and `RECENT_HUMAN_CHANGE`; `VERIFICATION_MISSING`
+is the closure-specific one (§12 lists it separately). A replay of an applied action is **not** an error: `200` with `replayed: true`.
+
+## 7. History event types
+
+Section 9: `incident_detected`, `indicator_computed`, `cause_attributed`, `cause_declined`, `severity_changed`, `plan_proposed`,
+`approval_requested`, `action_executed`, `action_replayed`, `action_refused`, `recovery_verified`, `incident_resolved`,
+`incident_escalated`. Additions (§5): `status_changed`, `approval_decided`, `verification_failed`, `incident_reopened`,
+`incident_resumed`. Every event has `id`, `seq` (per incident), `type`, `at`, `actor`, `role`, `note`, optional `before`/`after`, and
+the full `payload`. The log is append-only; the `incidents` row is a cache of the fold of its events.
+
+## 8. Known limits
+
+- Severity is computed when the attribution is generated (R3 limit unchanged): a human correction does not recompute it.
+- `blast_radius` is a recomputable view refreshed from telemetry; it is not part of the event fold.
+- `PUT /slo` is not role-gated yet.
+- One incident per dataset and service: a later recurrence reuses it until the recurrence rule (statement §8) is built.

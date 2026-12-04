@@ -121,7 +121,8 @@ class ReplayChangeTest {
         fixture("x/y-z.json", minimal("one", ""));
         fixture("x-y/z.json", minimal("two", ""));
         replay("x/y-z.json").andExpect(jsonPath("$.dataset_id").value("x-y-z"));
-        replay("x-y/z.json").andExpect(status().isConflict()).andExpect(jsonPath("$.error").value("dataset_id_conflict"));
+        replay("x-y/z.json").andExpect(status().isUnprocessableEntity()).andExpect(jsonPath("$.error").value("INVALID_INPUT"))
+                .andExpect(jsonPath("$.detail.kind").value("dataset_id_conflict"));
         assertThat(jdbc.queryForObject("SELECT path FROM datasets WHERE dataset_id = 'x-y-z'", String.class)).isEqualTo("x/y-z.json");
     }
 
@@ -130,9 +131,9 @@ class ReplayChangeTest {
         fixture("r.json", minimal("good", ""));
         replay("r.json").andExpect(status().isOk());
         fixture("r.json", minimal("bad", "\"metric_series\":[{\"id\":\"M\",\"name\":\"n\",\"window_start\":\"nonsense\",\"window_end\":\"x\"}],"));
-        replay("r.json").andExpect(status().isUnprocessableEntity()).andExpect(jsonPath("$.error").value("invalid_fixture"));
+        replay("r.json").andExpect(status().isUnprocessableEntity()).andExpect(jsonPath("$.error").value("INVALID_INPUT")).andExpect(jsonPath("$.detail.kind").value("invalid_fixture"));
         fixture("broken.json", "{ not json");
-        replay("broken.json").andExpect(status().isUnprocessableEntity()).andExpect(jsonPath("$.error").value("invalid_fixture"));
+        replay("broken.json").andExpect(status().isUnprocessableEntity()).andExpect(jsonPath("$.error").value("INVALID_INPUT")).andExpect(jsonPath("$.detail.kind").value("invalid_fixture"));
         assertThat(jdbc.queryForObject("SELECT title FROM datasets WHERE dataset_id = 'r'", String.class)).isEqualTo("good");
         assertThat(jdbc.queryForObject("SELECT count(*) FROM datasets", Integer.class)).isEqualTo(1);
     }

@@ -82,10 +82,14 @@ class AttributionReviewTest {
         return AttributionTestSupport.MAPPER.readTree(s);
     }
 
-    private static void expectError(MvcResult r, int status, String code) throws Exception {
+    /** {@code kind} is the specific R2 error name, kept in {@code detail.kind} under the catalogue code. */
+    private static void expectError(MvcResult r, int status, String kind) throws Exception {
         assertThat(r.getResponse().getStatus()).as(r.getResponse().getContentAsString()).isEqualTo(status);
         JsonNode body = json(r);
+        String code = kind.startsWith("unknown_") ? "UNKNOWN_REFERENCE" : kind.equals("invalid_transition")
+                ? "INVALID_TRANSITION" : "INVALID_INPUT";
         assertThat(body.get("error").asText()).isEqualTo(code);
+        assertThat(body.get("detail").get("kind").asText()).isEqualTo(kind);
         assertThat(body.has("message")).isTrue();
         assertThat(body.has("detail")).isTrue();
     }
@@ -129,16 +133,15 @@ class AttributionReviewTest {
         b.put("field", other.get("field").asText());
         b.put("change_event", other.get("commit_sha").asText());
         b.put("actor", "platform-eng");
-        b.put("role", "platform engineer");
         b.put("reason", "the later commit only restated the earlier limit");
-        MvcResult r = review(mvc, incidentId, b);
+        MvcResult r = review(mvc, incidentId, b, "Platform engineer");   // the display name is accepted
         assertThat(r.getResponse().getStatus()).as(r.getResponse().getContentAsString()).isEqualTo(200);
         assertThat(json(r).get("decision_state").asText()).isEqualTo("corrected");
 
         Map<String, Object> row = jdbc.queryForMap("SELECT actor, role, reason, after::text AS after, before::text AS before "
                 + "FROM corrections WHERE incident_id = ?", incidentId);
         assertThat(row.get("actor")).isEqualTo("platform-eng");
-        assertThat(row.get("role")).isEqualTo("platform engineer");
+        assertThat(row.get("role")).isEqualTo("platform_engineer");   // recorded as the canonical role id
         assertThat(row.get("reason")).isEqualTo("the later commit only restated the earlier limit");
         assertThat((String) row.get("after")).contains(other.get("commit_sha").asText());
         assertThat((String) row.get("before")).contains(sha);

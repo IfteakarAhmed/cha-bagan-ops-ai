@@ -73,7 +73,7 @@ class ReplayApiTest {
         replay(CORRECTED_A);
         replay(PART1_A);
         mvc.perform(get("/observations").param("scenario", "A").param("kind", "log")).andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.error").value("ambiguous_scenario"))
+                .andExpect(jsonPath("$.error").value("INVALID_INPUT")).andExpect(jsonPath("$.detail.kind").value("ambiguous_scenario"))
                 .andExpect(jsonPath("$.detail.candidates.length()").value(2));
         mvc.perform(get("/observations").param("scenario", "scenario-A").param("kind", "revision"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.total").value(2)); // Part I: two revisions
@@ -85,28 +85,28 @@ class ReplayApiTest {
     void unknownScenarioIs404AndNothingIsGuessed() throws Exception {
         replay(CORRECTED_A);
         mvc.perform(get("/observations").param("scenario", "corrected-scenario-B").param("kind", "log"))
-                .andExpect(status().isNotFound()).andExpect(jsonPath("$.error").value("unknown_scenario"));
+                .andExpect(status().isNotFound()).andExpect(jsonPath("$.error").value("UNKNOWN_REFERENCE")).andExpect(jsonPath("$.detail.kind").value("unknown_scenario"));
         mvc.perform(get("/observations").param("scenario", "a").param("kind", "log")).andExpect(status().isNotFound());
     }
 
     @Test
     void validationOrderIsPresenceThenIdentifier() throws Exception {
         mvc.perform(get("/observations").param("kind", "log")).andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.error").value("missing_parameter"));
+                .andExpect(jsonPath("$.error").value("INVALID_INPUT")).andExpect(jsonPath("$.detail.kind").value("missing_parameter"));
         mvc.perform(get("/observations").param("scenario", "nope").param("kind", "bogus")).andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.error").value("invalid_parameter")); // bad kind reported before the unknown scenario
+                .andExpect(jsonPath("$.error").value("INVALID_INPUT")); // bad kind reported before the unknown scenario
         mvc.perform(get("/observations").param("scenario", "nope").param("kind", "log").param("limit", "0"))
                 .andExpect(status().isBadRequest());
-        mvc.perform(post("/scenarios/replay")).andExpect(status().isBadRequest()).andExpect(jsonPath("$.error").value("missing_parameter"));
+        mvc.perform(post("/scenarios/replay")).andExpect(status().isBadRequest()).andExpect(jsonPath("$.error").value("INVALID_INPUT")).andExpect(jsonPath("$.detail.kind").value("missing_parameter"));
     }
 
     @Test
     void replayRejectsPathsOutsideFixturesAndNonFixtures() throws Exception {
-        replay("../pom.xml").andExpect(status().isBadRequest()).andExpect(jsonPath("$.error").value("invalid_path"));
-        replay("../../etc/passwd.json").andExpect(status().isBadRequest()).andExpect(jsonPath("$.error").value("invalid_path"));
+        replay("../pom.xml").andExpect(status().isBadRequest()).andExpect(jsonPath("$.error").value("INVALID_INPUT")).andExpect(jsonPath("$.detail.kind").value("invalid_path"));
+        replay("../../etc/passwd.json").andExpect(status().isBadRequest()).andExpect(jsonPath("$.error").value("INVALID_INPUT")).andExpect(jsonPath("$.detail.kind").value("invalid_path"));
         replay("/etc/passwd.json").andExpect(status().isBadRequest());
-        replay("corrected/scenario-Z.compact.json").andExpect(status().isNotFound()).andExpect(jsonPath("$.error").value("unknown_fixture"));
-        replay("agentic/llm-faults.json").andExpect(status().isUnprocessableEntity()).andExpect(jsonPath("$.error").value("invalid_fixture"));
+        replay("corrected/scenario-Z.compact.json").andExpect(status().isNotFound()).andExpect(jsonPath("$.error").value("UNKNOWN_REFERENCE")).andExpect(jsonPath("$.detail.kind").value("unknown_fixture"));
+        replay("agentic/llm-faults.json").andExpect(status().isUnprocessableEntity()).andExpect(jsonPath("$.error").value("INVALID_INPUT")).andExpect(jsonPath("$.detail.kind").value("invalid_fixture"));
         assertThat(jdbc.queryForObject("SELECT count(*) FROM datasets", Integer.class)).isZero();
     }
 
@@ -165,9 +165,9 @@ class ReplayApiTest {
         mvc.perform(get("/revisions").param("path", "destinationrules/fx-rates-service.yaml")).andExpect(status().isOk())
                 .andExpect(jsonPath("$.results.length()").value(0));
         mvc.perform(get("/revisions").param("path", "destinationrules/ledger-service")).andExpect(status().isNotFound())
-                .andExpect(jsonPath("$.error").value("unknown_path"));
+                .andExpect(jsonPath("$.error").value("UNKNOWN_REFERENCE")).andExpect(jsonPath("$.detail.kind").value("unknown_path"));
         mvc.perform(get("/revisions").param("path", "destinationrules/ledger-service.yaml").param("scenario", "nope"))
-                .andExpect(status().isNotFound()).andExpect(jsonPath("$.error").value("unknown_scenario"));
+                .andExpect(status().isNotFound()).andExpect(jsonPath("$.error").value("UNKNOWN_REFERENCE")).andExpect(jsonPath("$.detail.kind").value("unknown_scenario"));
     }
 
     @Test

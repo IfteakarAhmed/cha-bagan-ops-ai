@@ -8,7 +8,7 @@ Code: `core/impact` (pure), `app/impact` (config, severity writes), `app/api/Inc
 |---|---|---|
 | GET | `/scenarios/{dataset}/attribution` | R2 attribution; also computes and records the incident's severity (`impact`, `severity` in the body) |
 | GET | `/scenarios/{dataset}/impact` | The same `impact` object as a read: error rates, retry amplification, blast radius, severity. Opens no incident |
-| PATCH | `/incidents/{id}` | `{severity: SEV-1\|SEV-2\|SEV-3, reason, actor}`. Validation order: fields, incident id (404 `unknown_incident`), idempotency, (roles: P5), state |
+| PATCH | `/incidents/{id}` | `{severity: SEV-1\|SEV-2\|SEV-3, reason, actor}`. Validation order: fields, incident id (404 `UNKNOWN_REFERENCE`), idempotency, role (403 `FORBIDDEN_ROLE`), state. Also takes `status: NEEDS_REVIEW` (see docs/API-CONTRACT.md) |
 
 Every set or change of severity is a `severity_changed` event in the incident stream (`before`, `after`, `reason`, `factors`,
 actor `system` for the platform, the person's name for PATCH). The same submission twice is a 200 with `replayed: true`
@@ -46,6 +46,5 @@ with weaker items. They carry `stand_in: true`, start with `STAND-IN (weaker evi
 - **Known limitation: severity is not recomputed after a human correction of the attribution, or after `PUT /slo`.** It is computed when
   the attribution is generated and recorded. A person correcting the cause (`POST /incidents/{id}/attribution`) or changing the
   objective, ladder or assumption (`PUT /slo`) leaves the stored severity as it was; `GET /scenarios/{dataset}/attribution`
-  (or `/impact`) recomputes it on demand and shows the result as `computed_severity`. Automatic recomputation arrives with the
-  P5 lifecycle.
+  (or `/impact`) recomputes it on demand and shows the result as `computed_severity`. Not recomputed by the P5 lifecycle either (see docs/API-CONTRACT.md §8).
 - Journeys are the user-visible routes that fail; the data does not say which route calls which dependency, so the radius does not claim it.

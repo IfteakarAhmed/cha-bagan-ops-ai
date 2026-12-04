@@ -49,8 +49,16 @@ public final class AttributionTestSupport {
     }
 
     public static MvcResult review(MockMvc mvc, String incidentId, Object body) throws Exception {
-        return mvc.perform(post("/incidents/" + incidentId + "/attribution").contentType(MediaType.APPLICATION_JSON)
-                .content(MAPPER.writeValueAsString(body))).andReturn();
+        return review(mvc, incidentId, body, "sre_oncall");
+    }
+
+    public static MvcResult review(MockMvc mvc, String incidentId, Object body, String role) throws Exception {
+        var req = post("/incidents/" + incidentId + "/attribution").contentType(MediaType.APPLICATION_JSON)
+                .content(MAPPER.writeValueAsString(body));
+        if (role != null) {
+            req = req.header("X-Role", role);
+        }
+        return mvc.perform(req).andReturn();
     }
 
     public static JsonNode cases() throws Exception {

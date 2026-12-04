@@ -1,0 +1,33 @@
+package com.chabagan.ops.core.incident;
+
+/**
+ * History event types. The first block is Section 9's list; the second block is the additions beyond the statement
+ * (see docs/API-CONTRACT.md, "Additions beyond the statement").
+ */
+public final class EventTypes {
+
+    private EventTypes() {
+    }
+
+    // Section 9
+    public static final String INCIDENT_DETECTED = "incident_detected";
+    public static final String INDICATOR_COMPUTED = "indicator_computed";
+    public static final String CAUSE_ATTRIBUTED = "cause_attributed";
+    public static final String CAUSE_DECLINED = "cause_declined";
+    public static final String SEVERITY_CHANGED = "severity_changed";
+    public static final String PLAN_PROPOSED = "plan_proposed";
+    public static final String APPROVAL_REQUESTED = "approval_requested";
+    public static final String ACTION_EXECUTED = "action_executed";
+    public static final String ACTION_REPLAYED = "action_replayed";
+    public static final String ACTION_REFUSED = "action_refused";
+    public static final String RECOVERY_VERIFIED = "recovery_verified";
+    public static final String INCIDENT_RESOLVED = "incident_resolved";
+    public static final String INCIDENT_ESCALATED = "incident_escalated";
+
+    // Additions
+    public static final String STATUS_CHANGED = "status_changed";
+    public static final String APPROVAL_DECIDED = "approval_decided";
+    public static final String VERIFICATION_FAILED = "verification_failed";
+    public static final String INCIDENT_REOPENED = "incident_reopened";
+    public static final String INCIDENT_RESUMED = "incident_resumed";
+}
