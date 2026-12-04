@@ -24,10 +24,12 @@ export function TopBar({ role, onRole }: Props) {
   const apiDetail = ready.error ? `${ready.error.error}: ${ready.error.message}` : ready.data?.profile ?? API_BASE
 
   return (
-    <header className="flex flex-wrap items-center gap-x-5 gap-y-2 border-b border-slate-800 bg-slate-950 px-6 py-3">
+    <header className="sticky top-0 z-30 flex flex-wrap items-center gap-x-5 gap-y-2 border-b border-white/[0.08] bg-slate-950/75 px-6 py-3.5 shadow-[0_8px_30px_-16px_rgba(0,0,0,0.9)] backdrop-blur-2xl">
       <div>
-        <div className="text-sm font-semibold tracking-wide text-slate-100">CHA-BAGAN OPS AI</div>
-        <div className="text-xs text-slate-500">Operator console · times in BST +06:00</div>
+        <div className="bg-gradient-to-r from-slate-50 via-sky-100 to-slate-200 bg-clip-text text-base font-bold tracking-[0.06em] text-transparent">
+          CHA-BAGAN OPS AI
+        </div>
+        <div className="text-xs text-slate-400">Operator console · times in BST +06:00</div>
       </div>
       <div className="flex flex-wrap items-center gap-2">
         <Badge tone="info" title="Fixtures from fixtures/corrected/ are read as corrected by Section 17">
@@ -44,15 +46,15 @@ export function TopBar({ role, onRole }: Props) {
           </Badge>
         )}
       </div>
-      <div className="ml-auto flex items-center gap-4">
+      <div className="ml-auto flex items-center gap-5">
         <StatusDot label="API" state={apiState} detail={apiDetail} />
         <StatusDot label="AI" state={aiState} detail={ai ?? 'not reported by /readyz'} />
-        <label className="flex items-center gap-2 text-xs text-slate-400">
+        <label className="flex items-center gap-2 text-xs font-medium text-slate-300">
           Role
           <select
             value={role}
             onChange={(e) => onRole(e.target.value as Role)}
-            className="rounded border border-slate-700 bg-slate-900 px-2 py-1 text-sm text-slate-100"
+            className="rounded-lg border border-white/15 bg-slate-900/80 px-2.5 py-1.5 text-sm text-slate-100 transition-colors hover:border-sky-400/50 focus:border-sky-400 focus:outline-none"
           >
             {ROLES.map((r) => (
               <option key={r}>{r}</option>

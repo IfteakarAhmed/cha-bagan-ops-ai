@@ -30,22 +30,44 @@ export default function App() {
   }
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-200">
+    <div className="min-h-screen text-slate-100">
       <TopBar role={role} onRole={changeRole} />
-      <nav className="flex gap-1 border-b border-slate-800 px-6">
-        {TABS.map((t) => (
-          <button key={t} onClick={() => setTab(t)} className={`border-b-2 px-4 py-2 text-sm ${t === tab ? 'border-sky-500 text-slate-100' : 'border-transparent text-slate-400 hover:text-slate-200'}`}>
-            {t}
-          </button>
-        ))}
+      <nav className="flex gap-1 border-b border-white/[0.07] bg-slate-950/45 px-6 backdrop-blur-md">
+        {TABS.map((t) => {
+          const active = t === tab
+          return (
+            <button
+              key={t}
+              onClick={() => setTab(t)}
+              className={`relative px-4 py-3 text-sm font-medium transition-colors duration-150 ${
+                active ? 'text-sky-200' : 'text-slate-400 hover:text-slate-100'
+              }`}
+            >
+              {t}
+              <span
+                className={`absolute inset-x-2 bottom-0 h-0.5 rounded-full bg-gradient-to-r from-sky-400 to-indigo-400 transition-all duration-200 ${
+                  active ? 'scale-x-100 opacity-100 shadow-[0_0_12px_rgba(56,189,248,0.85)]' : 'scale-x-0 opacity-0'
+                }`}
+              />
+            </button>
+          )
+        })}
       </nav>
-      <main className="mx-auto max-w-7xl p-6">
+      <main key={tab} className="animate-panel-in mx-auto max-w-[1440px] p-6">
         {tab === 'Scenario Runner' && <ScenarioRunner />}
         {tab === 'Services' && <ServicesPage />}
         {tab === 'Incidents' && (
-          <div className="grid gap-4 lg:grid-cols-[22rem_1fr]">
+          <div className="grid gap-5 lg:grid-cols-[23rem_1fr]">
             <IncidentList selected={incident} onSelect={setIncident} />
-            {incident ? <IncidentDetail key={incident} id={incident} /> : <p className="p-6 text-sm text-slate-500">Select an incident.</p>}
+            {incident ? (
+              <div key={incident} className="animate-panel-in">
+                <IncidentDetail id={incident} />
+              </div>
+            ) : (
+              <div className="flex items-center justify-center rounded-xl border border-dashed border-white/10 bg-slate-900/30 p-10 text-sm text-slate-400 backdrop-blur-sm">
+                Select an incident from the list to inspect its indicator, attribution, blast radius, and history.
+              </div>
+            )}
           </div>
         )}
         {tab === 'SLO config' && <SloConfigPage />}

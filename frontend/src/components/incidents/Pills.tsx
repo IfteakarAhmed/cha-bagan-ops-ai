@@ -8,7 +8,11 @@ function sevTone(s: string): Tone {
   return 'neutral'
 }
 
-export const SeverityPill = ({ s }: { s: string }) => <Badge tone={sevTone(s)}>{s}</Badge>
+export const SeverityPill = ({ s }: { s: string }) => (
+  <Badge tone={sevTone(s)} glow>
+    {s}
+  </Badge>
+)
 
 export const StatusPill = ({ s }: { s: string }) => (
   <Badge tone={s === 'RESOLVED' ? 'good' : s === 'ESCALATED' || s === 'NEEDS_REVIEW' ? 'warn' : 'neutral'}>{s}</Badge>

@@ -28,7 +28,11 @@ export function IncidentList({ selected, onSelect }: { selected: string | null; 
             <li
               key={i.id}
               onClick={() => onSelect(i.id)}
-              className={`cursor-pointer rounded-md border px-3 py-2 ${i.id === selected ? 'border-sky-700 bg-slate-800/70' : 'border-slate-800 hover:bg-slate-800/40'}`}
+              className={`cursor-pointer rounded-lg border px-3.5 py-2.5 transition-all duration-150 ${
+                i.id === selected
+                  ? 'border-sky-400/50 bg-sky-950/35 shadow-[0_0_20px_-10px_rgba(56,189,248,0.6)]'
+                  : 'border-white/[0.07] bg-white/[0.02] hover:border-white/15 hover:bg-white/[0.05]'
+              }`}
             >
               <div className="flex items-center gap-2">
                 <SeverityPill s={i.severity} />
