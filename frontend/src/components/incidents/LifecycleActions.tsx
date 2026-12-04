@@ -1,9 +1,12 @@
 import { useState } from 'react'
-import { api, toErrorInfo, type ErrorInfo } from '../../api'
+import { api, getRole, toErrorInfo, type ErrorInfo } from '../../api'
+import { roleBlock } from '../../lib/perms'
 import { HUMAN_SEVERITIES, type IncidentDetail } from '../../types'
 import { Badge } from '../ui/Badge'
 import { Card } from '../ui/Card'
 import { ErrorNote } from '../ui/ErrorNote'
+import { useToast } from '../ui/Toast'
+import { effectiveStep } from './NextStepBanner'
 
 interface Props {
   incident: IncidentDetail
@@ -18,6 +21,7 @@ function ActionBtn({
   tooltip,
   busy,
   tone = 'neutral',
+  primary = false,
   onClick,
 }: {
   label: string
@@ -25,6 +29,7 @@ function ActionBtn({
   tooltip: string
   busy: boolean
   tone?: 'good' | 'warn' | 'bad' | 'info' | 'neutral'
+  primary?: boolean
   onClick: () => void
 }) {
   const styles = {
@@ -40,7 +45,11 @@ function ActionBtn({
       disabled={!allowed || busy}
       title={allowed ? label : tooltip}
       onClick={onClick}
-      className={`rounded-lg border px-3 py-1.5 text-xs font-medium transition-all duration-150 disabled:cursor-not-allowed disabled:opacity-35 ${styles[tone]}`}
+      className={`rounded-lg border font-medium transition-all duration-150 disabled:cursor-not-allowed disabled:opacity-35 ${
+        primary
+          ? 'bg-sky-500 px-5 py-2 text-sm font-semibold text-white shadow-[0_6px_20px_-6px_rgba(14,165,233,0.8)] ring-2 ring-sky-300/50 border-sky-300/60 hover:bg-sky-400'
+          : `px-3 py-1.5 text-xs ${styles[tone]}`
+      }`}
     >
       {label}
     </button>
@@ -48,38 +57,66 @@ function ActionBtn({
 }
 
 export function LifecycleActions({ incident, onUpdated }: Props) {
+  const toast = useToast()
   const [busy, setBusy] = useState(false)
   const [reason, setReason] = useState('')
   const [budgetPct, setBudgetPct] = useState('1.6')
   const [sevDraft, setSevDraft] = useState<string | null>(null)
   const [sevReason, setSevReason] = useState('')
   const [error, setError] = useState<ErrorInfo | null>(null)
-  const [notice, setNotice] = useState<string | null>(null)
 
   const st = incident.status
+  const step = effectiveStep(incident)
+  const role = getRole()
   const id = incident.incident_id
   const latestPlan = incident.plans[incident.plans.length - 1] ?? null
   const nextAction = latestPlan?.actions.find((a) => !a.executed) ?? latestPlan?.actions[0] ?? null
 
-  const canApprove = st === 'AWAITING_APPROVAL' && latestPlan !== null
-  const canReject = st === 'AWAITING_APPROVAL' && latestPlan !== null
-  const canExecute = (st === 'PLANNING' || st === 'EXECUTING') && latestPlan !== null && nextAction !== null
-  const canVerify = st === 'VERIFYING'
-  const canClose = st === 'VERIFYING'
-  const canEscalate = st === 'PLANNING' || st === 'EXECUTING' || st === 'VERIFYING'
-  const canResume = st === 'ESCALATED'
-  const canReopen = st === 'RESOLVED'
+  // Visible = valid for the current status. Disabled = valid, but not possible for you right now (tooltip says why).
+  const show = {
+    approve: st === 'AWAITING_APPROVAL',
+    reject: st === 'AWAITING_APPROVAL',
+    execute: st === 'PLANNING' || st === 'EXECUTING',
+    verify: st === 'VERIFYING',
+    close: st === 'VERIFYING',
+    escalate: st === 'PLANNING' || st === 'EXECUTING' || st === 'VERIFYING',
+    resume: st === 'ESCALATED',
+    reopen: st === 'RESOLVED',
+  }
+  const noPlan = latestPlan === null ? 'There is no plan yet. Propose one first' : null
+  const noAction = noPlan ?? (nextAction === null ? 'The plan has no action left to execute' : null)
+  const block = {
+    approve: roleBlock(role, 'approve') ?? noPlan,
+    reject: roleBlock(role, 'approve') ?? noPlan,
+    execute: roleBlock(role, 'execute') ?? noAction,
+    verify: roleBlock(role, 'verify'),
+    close: roleBlock(role, 'close') ?? (incident.verification?.recovered ? null : 'Verify the recovery first'),
+    escalate: roleBlock(role, 'escalate'),
+    resume: roleBlock(role, 'resume'),
+    reopen: roleBlock(role, 'reopen'),
+  }
+  // The one button a newcomer should click now.
+  const primaryKey: keyof typeof show | null =
+    step === 'AWAITING_APPROVAL' ? 'approve'
+    : step === 'PLANNING' ? 'execute'
+    : step === 'EXECUTING' && nextAction && !nextAction.executed ? 'execute'
+    : step === 'VERIFYING' ? 'verify'
+    : step === 'VERIFIED' ? 'close'
+    : step === 'ESCALATED' ? 'resume'
+    : null
+  const anyVisible = Object.values(show).some(Boolean)
 
   async function run(label: string, fn: () => Promise<unknown>) {
     setBusy(true)
     setError(null)
-    setNotice(null)
     try {
       await fn()
-      setNotice(`${label} recorded.`)
+      toast.success(`${label} recorded.`)
       onUpdated()
     } catch (e) {
-      setError(toErrorInfo(e))
+      const info = toErrorInfo(e)
+      setError(info)
+      toast.error(`${label} failed: ${info.message}`)
     } finally {
       setBusy(false)
     }
@@ -87,9 +124,15 @@ export function LifecycleActions({ incident, onUpdated }: Props) {
 
   const noteOr = (fallback: string) => reason.trim() || fallback
   const sevValue = sevDraft ?? (HUMAN_SEVERITIES.includes(incident.severity as (typeof HUMAN_SEVERITIES)[number]) ? incident.severity : HUMAN_SEVERITIES[0])
+  const sevBlock = roleBlock(role, 'patch_severity') ?? (sevReason.trim() ? null : 'Write a reason for the severity change first')
+
+  const btn = (key: keyof typeof show, label: string, tone: 'good' | 'warn' | 'bad' | 'info' | 'neutral', onClick: () => void) =>
+    show[key] && (
+      <ActionBtn key={key} label={label} allowed={block[key] === null} tooltip={block[key] ?? ''} busy={busy} tone={tone} primary={primaryKey === key} onClick={onClick} />
+    )
 
   return (
-    <Card title="Lifecycle & severity actions" aside={<span className="font-mono text-xs text-slate-400">status: {st}</span>}>
+    <Card title="Actions" aside={<span className="font-mono text-xs text-slate-400" title="Incident status">status: {st}</span>}>
       <div className="space-y-4">
         {latestPlan && (
           <div className="rounded-lg border border-white/[0.07] bg-white/[0.02] p-3 text-xs">
@@ -110,98 +153,49 @@ export function LifecycleActions({ incident, onUpdated }: Props) {
           </div>
         )}
 
-        <div className="flex flex-wrap items-center gap-2">
-          <input
-            type="text"
-            value={reason}
-            onChange={(e) => setReason(e.target.value)}
-            placeholder="Reason / recovery note (used by reject, verify, close, escalate, resume, reopen)"
-            className={`${INPUT} min-w-[18rem] flex-1`}
-          />
-          <label className="flex items-center gap-1.5 text-xs text-slate-400">
-            Budget %
-            <input type="text" inputMode="decimal" value={budgetPct} onChange={(e) => setBudgetPct(e.target.value)} className={`${INPUT} w-16`} />
-          </label>
-        </div>
+        {anyVisible ? (
+          <>
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                type="text"
+                value={reason}
+                onChange={(e) => setReason(e.target.value)}
+                placeholder="Note (optional; required when you reject): why are you doing this?"
+                className={`${INPUT} min-w-[18rem] flex-1`}
+              />
+              {show.close && (
+                <label className="flex items-center gap-1.5 text-xs text-slate-400" title="Budget % (budget_consumed_percent): share of the error budget this incident used up">
+                  Error budget used by this incident (%)
+                  <input type="text" inputMode="decimal" value={budgetPct} onChange={(e) => setBudgetPct(e.target.value)} className={`${INPUT} w-16`} />
+                </label>
+              )}
+            </div>
 
-        <div className="flex flex-wrap gap-2">
-          <ActionBtn
-            label="Approve"
-            allowed={canApprove}
-            tooltip="Allowed only in AWAITING_APPROVAL when a plan is pending"
-            busy={busy}
-            tone="good"
-            onClick={() => latestPlan && void run('Approval', () => api.approveOrReject(id, { plan_id: latestPlan.plan_id, decision: 'approve', reason: reason.trim() || undefined }))}
-          />
-          <ActionBtn
-            label="Reject"
-            allowed={canReject}
-            tooltip="Allowed only in AWAITING_APPROVAL when a plan is pending"
-            busy={busy}
-            tone="bad"
-            onClick={() => latestPlan && void run('Rejection', () => api.approveOrReject(id, { plan_id: latestPlan.plan_id, decision: 'reject', reason: noteOr('Rejected by operator') }))}
-          />
-          <ActionBtn
-            label="Execute"
-            allowed={canExecute}
-            tooltip="Allowed only in PLANNING or EXECUTING when a plan action is ready"
-            busy={busy}
-            tone="info"
-            onClick={() =>
-              latestPlan &&
-              nextAction &&
-              void run('Execution', () =>
-                api.executeAction(id, {
-                  plan_id: latestPlan.plan_id,
-                  action_id: nextAction.action_id,
-                  action: nextAction.action,
-                  target: nextAction.target,
-                  idempotency_key: `${id}-${latestPlan.plan_id}-${nextAction.action_id}`,
-                }),
-              )
-            }
-          />
-          <ActionBtn
-            label="Verify"
-            allowed={canVerify}
-            tooltip="Allowed only in VERIFYING"
-            busy={busy}
-            tone="good"
-            onClick={() => void run('Verification', () => api.verify(id, { recovered: true, reason: noteOr('Indicator recovered within objective') }))}
-          />
-          <ActionBtn
-            label="Close"
-            allowed={canClose}
-            tooltip="Allowed only in VERIFYING (requires a recorded verification)"
-            busy={busy}
-            tone="good"
-            onClick={() => void run('Closure', () => api.close(id, { recovery: noteOr('Verified recovery; closing incident'), budget_consumed_percent: Number(budgetPct) || 0 }))}
-          />
-          <ActionBtn
-            label="Escalate"
-            allowed={canEscalate}
-            tooltip="Allowed only in PLANNING, EXECUTING, or VERIFYING"
-            busy={busy}
-            tone="warn"
-            onClick={() => void run('Escalation', () => api.escalate(id, { reason: noteOr('Escalated for human handling') }))}
-          />
-          <ActionBtn
-            label="Resume"
-            allowed={canResume}
-            tooltip="Allowed only in ESCALATED"
-            busy={busy}
-            tone="info"
-            onClick={() => void run('Resume', () => api.resume(id, { reason: noteOr('Human resumed remediation planning') }))}
-          />
-          <ActionBtn
-            label="Reopen"
-            allowed={canReopen}
-            tooltip="Allowed only in RESOLVED"
-            busy={busy}
-            tone="warn"
-            onClick={() => void run('Reopen', () => api.reopen(id, { reason: noteOr('Reopened after recurrence') }))}
-          />
-        </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {btn('approve', 'Approve', 'good', () => latestPlan && void run('Approval', () => api.approveOrReject(id, { plan_id: latestPlan.plan_id, decision: 'approve', reason: reason.trim() || undefined })))}
+              {btn('reject', 'Reject', 'bad', () => latestPlan && void run('Rejection', () => api.approveOrReject(id, { plan_id: latestPlan.plan_id, decision: 'reject', reason: noteOr('Rejected by operator') })))}
+              {btn('execute', 'Execute next action', 'info', () =>
+                latestPlan && nextAction &&
+                void run('Execution', () =>
+                  api.executeAction(id, {
+                    plan_id: latestPlan.plan_id,
+                    action_id: nextAction.action_id,
+                    action: nextAction.action,
+                    target: nextAction.target,
+                    idempotency_key: `${id}-${latestPlan.plan_id}-${nextAction.action_id}`,
+                  }),
+                ),
+              )}
+              {btn('verify', 'Verify recovery', 'good', () => void run('Verification', () => api.verify(id, { recovered: true, reason: noteOr('Indicator recovered within objective') })))}
+              {btn('close', 'Close incident', 'good', () => void run('Closure', () => api.close(id, { recovery: noteOr('Verified recovery; closing incident'), budget_consumed_percent: Number(budgetPct) || 0 })))}
+              {btn('escalate', 'Escalate to a human', 'warn', () => void run('Escalation', () => api.escalate(id, { reason: noteOr('Escalated for human handling') })))}
+              {btn('resume', 'Resume planning', 'info', () => void run('Resume', () => api.resume(id, { reason: noteOr('Human resumed remediation planning') })))}
+              {btn('reopen', 'Reopen', 'warn', () => void run('Reopen', () => api.reopen(id, { reason: noteOr('Reopened after recurrence') })))}
+            </div>
+          </>
+        ) : (
+          <p className="text-sm text-slate-400">No action is available in status {st}. Next step is shown at the top of this page.</p>
+        )}
 
         <div className="flex flex-wrap items-center gap-2 border-t border-white/[0.07] pt-3">
           <span className="text-xs font-medium text-slate-400">Severity</span>
@@ -221,15 +215,14 @@ export function LifecycleActions({ incident, onUpdated }: Props) {
           />
           <ActionBtn
             label="Update severity"
-            allowed={true}
-            tooltip=""
+            allowed={sevBlock === null}
+            tooltip={sevBlock ?? ''}
             busy={busy}
             tone="neutral"
             onClick={() => void run('Severity update', () => api.patchIncident(id, { severity: sevValue, reason: sevReason.trim() }))}
           />
         </div>
 
-        {notice && <p className="text-xs text-emerald-300">{notice}</p>}
         <ErrorNote error={error} />
       </div>
     </Card>

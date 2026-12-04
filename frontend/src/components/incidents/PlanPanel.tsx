@@ -1,11 +1,14 @@
 import { useState } from 'react'
-import { api, toErrorInfo, type ErrorInfo } from '../../api'
+import { api, getRole, toErrorInfo, type ErrorInfo } from '../../api'
+import { explainGuard } from '../../lib/guards'
+import { roleBlock } from '../../lib/perms'
 import type { GuardVerdict, IncidentDetail, PlanHold, PlanRecord, PlanRefusal, PlanVerdict } from '../../types'
 import { Badge, type Tone } from '../ui/Badge'
 import { Button } from '../ui/Button'
 import { Card } from '../ui/Card'
 import { Drawer } from '../ui/Drawer'
 import { ErrorNote } from '../ui/ErrorNote'
+import { useToast } from '../ui/Toast'
 import { RefusalCard } from './RefusalCard'
 
 interface Props {
@@ -60,21 +63,26 @@ function hasContent(ev: Record<string, unknown> | null | undefined) {
 }
 
 export function PlanPanel({ incident, onUpdated }: Props) {
+  const toast = useToast()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<ErrorInfo | null>(null)
   const [drawer, setDrawer] = useState<{ title: string; raw: unknown } | null>(null)
 
   const plan = incident.plans[incident.plans.length - 1] ?? null
   const canPropose = incident.status === 'ATTRIBUTED' || incident.status === 'PLANNING'
+  const planBlock = roleBlock(getRole(), 'plan')
 
   async function propose() {
     setBusy(true)
     setError(null)
     try {
       await api.proposePlan(incident.incident_id, {})
+      toast.success('Plan proposed.')
       onUpdated()
     } catch (e) {
-      setError(toErrorInfo(e))
+      const info = toErrorInfo(e)
+      setError(info)
+      toast.error(`Plan failed: ${info.message}`)
     } finally {
       setBusy(false)
     }
@@ -86,15 +94,20 @@ export function PlanPanel({ incident, onUpdated }: Props) {
         title="Plan"
         aside={
           canPropose && (
-            <Button disabled={busy} onClick={() => void propose()}>
-              {busy ? 'Proposing…' : 'Propose plan from ladder'}
+            <Button
+              disabled={busy || planBlock !== null}
+              title={planBlock ?? 'Evaluate the recovery ladder and safety checks'}
+              onClick={() => void propose()}
+              className={incident.status === 'ATTRIBUTED' ? 'px-5 py-2 font-semibold ring-2 ring-sky-300/50' : ''}
+            >
+              {busy ? 'Proposing…' : 'Propose plan'}
             </Button>
           )
         }
       >
         <ErrorNote error={error} />
         <p className="text-sm text-slate-400">
-          No remediation plan proposed yet.{canPropose ? ' Click "Propose plan from ladder" to evaluate the recovery ladder and safety chain.' : ''}
+          No plan yet.{canPropose ? ' Click "Propose plan" and the system will pick the safest recovery step and check it against the safety rules.' : ' A plan can be proposed once the cause is attributed.'}
         </p>
       </Card>
     )
@@ -140,12 +153,19 @@ export function PlanPanel({ incident, onUpdated }: Props) {
                   <span className="font-mono text-xs font-semibold text-amber-100">{h.action_id}</span>
                   <span className="text-xs text-amber-200/80">held by:</span>
                   {h.held_by.map((g) => (
-                    <span key={g} className="rounded border border-amber-400/35 bg-amber-950/70 px-2 py-0.5 font-mono text-[11px] text-amber-200">
+                    <span key={g} title={`Guard: ${g}`} className="rounded border border-amber-400/35 bg-amber-950/70 px-2 py-0.5 font-mono text-[11px] text-amber-200">
                       {g}
                     </span>
                   ))}
                 </div>
-                <ul className="mt-2.5 list-disc space-y-1 pl-5 text-xs text-amber-100">
+                <ul className="mt-2.5 space-y-1 text-sm font-medium text-amber-50">
+                  {h.held_by.map((g) => (
+                    <li key={g} title={`Guard: ${g}`}>
+                      {explainGuard(g, plan.actions.find((a) => a.action_id === h.action_id)?.blast_radius)}
+                    </li>
+                  ))}
+                </ul>
+                <ul className="mt-2 list-disc space-y-1 pl-5 text-xs text-amber-100/80">
                   {h.reasons.map((r, idx) => (
                     <li key={idx}>{r}</li>
                   ))}

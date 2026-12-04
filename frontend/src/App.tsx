@@ -61,7 +61,7 @@ export default function App() {
       </nav>
       <main key={tab} className="animate-panel-in mx-auto max-w-[1440px] p-6">
         {tab === 'Dashboard' && <DashboardPage onOpenIncident={openIncident} />}
-        {tab === 'Scenario Runner' && <ScenarioRunner />}
+        {tab === 'Scenario Runner' && <ScenarioRunner onOpenIncident={openIncident} />}
         {tab === 'Services' && <ServicesPage />}
         {tab === 'Incidents' && (
           <div className="grid gap-5 lg:grid-cols-[23rem_1fr]">
@@ -72,7 +72,7 @@ export default function App() {
               </div>
             ) : (
               <div className="flex items-center justify-center rounded-xl border border-dashed border-white/10 bg-slate-900/30 p-10 text-sm text-slate-400 backdrop-blur-sm">
-                Select an incident from the list to inspect its indicator, attribution, blast radius, and history.
+                No incident selected. Pick one from the list, or go to Scenario Runner and click "Run scenario A end to end" to create one.
               </div>
             )}
           </div>

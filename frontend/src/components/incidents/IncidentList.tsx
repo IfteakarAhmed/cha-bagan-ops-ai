@@ -22,7 +22,7 @@ export function IncidentList({ selected, onSelect }: { selected: string | null; 
       <div className="mt-3">
         <ErrorNote error={list.error} />
         {list.data && shown.length === 0 && (
-          <p className="text-sm text-slate-400">{all.length ? 'No incident matches the filters.' : 'No incidents yet. Replay a scenario first.'}</p>
+          <p className="text-sm text-slate-400">{all.length ? 'No incident matches the filters.' : 'No incidents yet. Go to Scenario Runner and replay a scenario; its incident will appear here.'}</p>
         )}
         <ul className="space-y-2">
           {shown.map((i) => (

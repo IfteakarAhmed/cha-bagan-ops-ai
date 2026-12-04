@@ -16,6 +16,7 @@ import type {
   SloPatch,
   VerificationPayload,
 } from '../types'
+import { PERMS } from '../lib/perms'
 import { compute } from './compute'
 import { ATTRIBUTION_VIEW_A, ATTRIBUTION_VIEW_B, DATASETS, DECISION_TIME, initialSlo, SERVICES, type MockDataset } from './data'
 import { PLAN_A, PLAN_F, PLAN_G } from './plans'
@@ -24,13 +25,6 @@ const STAGES = ['Collect', 'Observe', 'Correlate', 'Attribute', 'Decide', 'Remed
 const STAGE_MS = 1200
 const STOP_AFTER = 4
 
-const PERMS: Record<string, string[]> = {
-  'SRE on call': ['review_attribution', 'patch_severity', 'plan', 'approve', 'execute', 'verify', 'escalate', 'resume', 'reopen', 'close'],
-  'Platform engineer': ['review_attribution', 'patch_severity', 'plan', 'approve', 'execute', 'verify', 'escalate', 'resume', 'reopen'],
-  'Service owner': ['review_attribution'],
-  'Engineering manager': ['patch_severity', 'close', 'reopen'],
-  'auto-agent': ['plan', 'execute', 'verify', 'escalate'],
-}
 
 const slo: SloConfig = initialSlo()
 const replayedAt = new Map<string, number>()

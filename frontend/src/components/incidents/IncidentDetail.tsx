@@ -8,6 +8,7 @@ import { BlastRadius } from './BlastRadius'
 import { HistoryTimeline } from './HistoryTimeline'
 import { IndicatorPanel } from './IndicatorPanel'
 import { LifecycleActions } from './LifecycleActions'
+import { NextStepBanner } from './NextStepBanner'
 import { SeverityPill, StatusPill } from './Pills'
 import { PlanPanel } from './PlanPanel'
 
@@ -30,6 +31,8 @@ export function IncidentDetail({ id }: { id: string }) {
 
   return (
     <div className="space-y-4">
+      <NextStepBanner incident={i} />
+
       <Card>
         <div className="flex flex-wrap items-center gap-2">
           <SeverityPill s={i.severity} />

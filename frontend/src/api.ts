@@ -113,6 +113,7 @@ let currentRole: Role = 'SRE on call'
 export const setRole = (r: Role) => {
   currentRole = r
 }
+export const getRole = () => currentRole
 
 async function call<T>(
   method: Method,
