@@ -1,65 +1,84 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
+import { setRole } from './api'
+import { DashboardPage } from './components/dashboard/DashboardPage'
+import { IncidentDetail } from './components/incidents/IncidentDetail'
+import { IncidentList } from './components/incidents/IncidentList'
+import { TopBar } from './components/layout/TopBar'
+import { ScenarioRunner } from './components/runner/ScenarioRunner'
+import { ServicesPage } from './components/services/ServicesPage'
+import { SloConfigPage } from './components/slo/SloConfigPage'
+import { ROLES, type Role } from './types'
 
-type Health =
-  | { state: 'loading' }
-  | { state: 'ready'; profile: string; database: string }
-  | { state: 'down'; message: string }
+const TABS = ['Dashboard', 'Scenario Runner', 'Services', 'Incidents', 'SLO config'] as const
+type Tab = (typeof TABS)[number]
 
-const POLL_MS = 2000
+function loadRole(): Role {
+  const saved = localStorage.getItem('role')
+  const role = ROLES.find((r) => r === saved) ?? ROLES[0]
+  setRole(role)
+  return role
+}
 
 export default function App() {
-  const [health, setHealth] = useState<Health>({ state: 'loading' })
+  const [role, setRoleState] = useState<Role>(loadRole)
+  const [tab, setTab] = useState<Tab>('Scenario Runner')
+  const [incident, setIncident] = useState<string | null>(null)
 
-  useEffect(() => {
-    let cancelled = false
-    async function check() {
-      try {
-        const res = await fetch('/readyz')
-        const body = await res.json().catch(() => ({}))
-        if (cancelled) return
-        if (res.ok) {
-          setHealth({ state: 'ready', profile: body.profile ?? '?', database: body.checks?.database ?? '?' })
-        } else {
-          setHealth({ state: 'down', message: body.message ?? `HTTP ${res.status}` })
-        }
-      } catch {
-        if (!cancelled) setHealth({ state: 'down', message: 'API unreachable' })
-      }
-    }
-    check()
-    const id = setInterval(check, POLL_MS)
-    return () => {
-      cancelled = true
-      clearInterval(id)
-    }
-  }, [])
+  function changeRole(r: Role) {
+    setRole(r)
+    localStorage.setItem('role', r)
+    setRoleState(r)
+  }
 
-  const badge =
-    health.state === 'ready'
-      ? 'bg-emerald-100 text-emerald-800'
-      : health.state === 'down'
-        ? 'bg-red-100 text-red-800'
-        : 'bg-slate-100 text-slate-600'
+  function openIncident(id: string) {
+    setIncident(id)
+    setTab('Incidents')
+  }
 
   return (
-    <main className="mx-auto max-w-xl p-8">
-      <h1 className="text-2xl font-semibold">CHA-BAGAN OPS AI</h1>
-      <p className="mt-1 text-sm text-slate-500">Agentic incident commander · Cosmic Quartet</p>
-
-      <section className="mt-8 rounded-lg border border-slate-200 p-4">
-        <h2 className="text-sm font-medium text-slate-500">API status (/readyz)</h2>
-        <p className={`mt-2 inline-block rounded px-3 py-1 text-sm font-medium ${badge}`} data-testid="status">
-          {health.state === 'loading' && 'CHECKING'}
-          {health.state === 'ready' && 'READY'}
-          {health.state === 'down' && 'DOWN'}
-        </p>
-        {health.state === 'ready' && (
-          <p className="mt-2 text-sm text-slate-600">
-            profile: {health.profile} · database: {health.database}
-          </p>
+    <div className="min-h-screen text-slate-100">
+      <TopBar role={role} onRole={changeRole} />
+      <nav className="flex gap-1 border-b border-white/[0.07] bg-slate-950/45 px-6 backdrop-blur-md">
+        {TABS.map((t) => {
+          const active = t === tab
+          return (
+            <button
+              key={t}
+              onClick={() => setTab(t)}
+              className={`relative px-4 py-3 text-sm font-medium transition-colors duration-150 ${
+                active ? 'text-sky-200' : 'text-slate-400 hover:text-slate-100'
+              }`}
+            >
+              {t}
+              <span
+                className={`absolute inset-x-2 bottom-0 h-0.5 rounded-full bg-gradient-to-r from-sky-400 to-indigo-400 transition-all duration-200 ${
+                  active ? 'scale-x-100 opacity-100 shadow-[0_0_12px_rgba(56,189,248,0.85)]' : 'scale-x-0 opacity-0'
+                }`}
+              />
+            </button>
+          )
+        })}
+      </nav>
+      <main key={tab} className="animate-panel-in mx-auto max-w-[1440px] p-6">
+        {tab === 'Dashboard' && <DashboardPage onOpenIncident={openIncident} />}
+        {tab === 'Scenario Runner' && <ScenarioRunner onOpenIncident={openIncident} />}
+        {tab === 'Services' && <ServicesPage />}
+        {tab === 'Incidents' && (
+          <div className="grid gap-5 lg:grid-cols-[23rem_1fr]">
+            <IncidentList selected={incident} onSelect={setIncident} />
+            {incident ? (
+              <div key={incident} className="animate-panel-in">
+                <IncidentDetail id={incident} />
+              </div>
+            ) : (
+              <div className="flex items-center justify-center rounded-xl border border-dashed border-white/10 bg-slate-900/30 p-10 text-sm text-slate-400 backdrop-blur-sm">
+                No incident selected. Pick one from the list, or go to Scenario Runner and click "Run scenario A end to end" to create one.
+              </div>
+            )}
+          </div>
         )}
-        {health.state === 'down' && <p className="mt-2 text-sm text-red-700">{health.message}</p>}
-      </section>
-    </main>
+        {tab === 'SLO config' && <SloConfigPage />}
+      </main>
+    </div>
   )
 }
