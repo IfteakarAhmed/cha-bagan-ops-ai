@@ -26,6 +26,11 @@ public class ApiExceptionHandler {
                 "Required parameter '" + e.getParameterName() + "' is missing", Map.of("parameter", e.getParameterName())));
     }
 
+    @ExceptionHandler(org.springframework.http.converter.HttpMessageNotReadableException.class)
+    ResponseEntity<ApiError> unreadable(org.springframework.http.converter.HttpMessageNotReadableException e) {
+        return ResponseEntity.badRequest().body(new ApiError("invalid_body", "The request body is not valid JSON", Map.of()));
+    }
+
     @ExceptionHandler(MethodArgumentTypeMismatchException.class)
     ResponseEntity<ApiError> mismatch(MethodArgumentTypeMismatchException e) {
         return ResponseEntity.badRequest().body(new ApiError("invalid_parameter",

@@ -8,18 +8,45 @@ services:
     measured_at: gateway-edge
     objective: 0.999          # 99.9%
     window_days: 30
-    budgeting_method: occurrences   # Part II (R8): occurrences | timeslices
+    budgeting_method: occurrences   # Part II (R8): occurrences | timeslices (timeslices not implemented yet)
+    failure_outcomes: [error]       # request outcomes that count as failed
+    metrics:                        # the edge counters of the metric path (series carry service + source labels)
+      requests: http_requests_total
+      errors: http_requests_errors_total
+
+# Which window the data is assumed to hold when a ladder window is longer than the data (a fixture covers 5 minutes).
+#   extrapolate  the observed rate is held over the whole long window (Part I, Appendix C)   -> A burns 142x on 1h
+#   clean_prior  the time before the data was clean at the same request rate (Section 17 #5) -> A burns 11.8x on 1h
+# Both are always computed and shown; this one drives the decision.
+long_window_assumption: extrapolate
 
 exclusions:                   # R1: show what each rule removed, and the indicator without it
+  # match    = the condition on a request row (all keys must hold).
+  # metrics  = how the metric path counts the same rule, so the two paths stay independent:
+  #   requests    series summing to the requests the rule removes (labels must all be present on the series)
+  #   errors      series counting how many of those failed (else requests - successes, else all of them)
+  #   outside_edge true when the edge counters never saw them (retries): they are added back to the raw population
   - id: canary-route
     enabled: true
+    description: "rollout = canary"
     match: { is_canary: true }
+    metrics:
+      requests: { name: http_requests_total, labels: { rollout: canary } }
+      errors:   { name: http_requests_errors_total, labels: { rollout: canary } }
   - id: mesh-local-rate-limit
     enabled: true
+    description: "rejected by the mesh local rate limiter before the application saw them (429, RL)"
     match: { mesh_rejected: true }
+    metrics:
+      requests: { name: envoy_http_local_rate_limited }
   - id: retried-attempt
     enabled: true
+    description: "retried attempt (attempt_number > 1) of a request already counted"
     match: { attempt_number_gt: 1 }
+    metrics:
+      requests:  { name: envoy_cluster_upstream_rq_retry }
+      successes: { name: envoy_cluster_upstream_rq_retry_success }
+      outside_edge: true
 
 burn_rate_ladder:             # Section 5, R1 (fixed tiers). Long and short windows must both burn.
   - { tier: 1, long: 1h,  short: 5m,  factor: 14.4, action: page }

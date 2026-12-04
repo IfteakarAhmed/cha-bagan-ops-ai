@@ -21,5 +21,7 @@ ops:
     dir: ${FIXTURES_DIR:fixtures}                      # replay root; a relative path is also looked up in parent folders
   directory:
     path: ${DIRECTORY_PATH:config/directory.yaml}      # service/object directory; re-read when the file changes
+  slo:
+    path: ${SLO_PATH:config/slo.yaml}                  # objective, window, exclusions, ladder, long-window assumption; PUT /slo layers changes on it
   clock:
     mode: ${CLOCK_MODE:fixture}                        # fixture (now = decision_time else window.end) | system
