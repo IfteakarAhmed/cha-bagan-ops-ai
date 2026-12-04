@@ -9,12 +9,12 @@ indicator recovered, and only then lets a human close the incident. Every decisi
 > **Read this first.** The input is the organizers' fixtures replayed into Postgres, not live telemetry. Attribution is
 > deterministic rules. The default reasoner is `rules`: **no language model answers in the default setup.** The fix is
 > executed against a simulated cluster. Scenario A's "recovered" numbers are a labelled simulated profile, because the
-> fixture has no data after the change. The operator console is a stub (a health badge). See [Known limitations](#known-limitations)
+> fixture has no data after the change. The operator console (`frontend/`) is real but covers the incident flow only. See [Known limitations](#known-limitations)
 > and the claim-by-claim table in [docs/RULES-OF-EVIDENCE.md](docs/RULES-OF-EVIDENCE.md).
 
 Pipeline: Collect → Observe → Correlate → Attribute → Decide → Remediate → Verify → Learn. Built here: replay, SLI/burn, attribution,
 blast radius and severity, ladder and safety gate, queued execution, verification, closure, and a one-call agent with guardrails.
-Not built: live telemetry adapters, GitOps/PR remediation, the operator UI, the Part II telemetry stack wiring, multi-instance (R17), Learn (R14).
+An operator console (React) drives the incident flow from scenario replay to closure. Not built: live telemetry adapters, GitOps/PR remediation, the Part II telemetry stack wiring, multi-instance (R17), Learn (R14), and UI for the agent, autonomy and kill-switch endpoints.
 
 ## Architecture in six lines
 
@@ -27,12 +27,28 @@ Not built: live telemetry adapters, GitOps/PR remediation, the operator UI, the 
 
 ## Prerequisites
 
-- **JDK 21** (the machine default may be newer; Maven needs 21), Docker (for Postgres 16), Node 20+ (frontend stub only).
+- **JDK 21** (the machine default may be newer; Maven needs 21), Docker (for Postgres 16), and **Node 20.19+ or 22.12+** with npm (for the operator console; Vite 8 requires it).
 - No Maven install: use `./mvnw`.
 
 ```bash
 export JAVA_HOME=$(/usr/libexec/java_home -v 21)   # macOS; on Linux point JAVA_HOME at a JDK 21
 ```
+
+## Quick start from a fresh clone
+
+Four terminals, repository root, JDK 21 (see Prerequisites). Details and options follow in *Run*.
+
+```bash
+git clone https://github.com/IfteakarAhmed/cha-bagan-ops-ai.git && cd cha-bagan-ops-ai
+export JAVA_HOME=$(/usr/libexec/java_home -v 21)                  # macOS; Linux: your JDK 21 path
+cp .env.example .env && docker compose up -d db                   # terminal 1: Postgres 16 on :5433
+./mvnw -q package -DskipTests                                     # builds app/target/app-0.1.0-SNAPSHOT.jar (tests are skipped)
+java -jar app/target/app-0.1.0-SNAPSHOT.jar --spring.profiles.active=api      # terminal 2: API on :8001
+java -jar app/target/app-0.1.0-SNAPSHOT.jar --spring.profiles.active=worker   # terminal 3: worker
+cd frontend && npm ci && VITE_USE_MOCKS=false VITE_API_BASE=http://localhost:8001 npm run dev   # terminal 4: console on :5173
+```
+
+Then open http://localhost:5173 and follow the demo path below.
 
 ## Run
 
@@ -47,8 +63,17 @@ Each of these in its own terminal:
 ```bash
 java -jar app/target/app-0.1.0-SNAPSHOT.jar --spring.profiles.active=api       # API on :8001 (SERVER_PORT to change)
 java -jar app/target/app-0.1.0-SNAPSHOT.jar --spring.profiles.active=worker    # worker health on :8003; executes queued actions
-cd frontend && npm install && npm run dev                                       # stub on http://localhost:5173
+cd frontend && npm ci
+VITE_USE_MOCKS=false VITE_API_BASE=http://localhost:8001 npm run dev            # operator console on http://localhost:5173, talking to the real API
 ```
+
+**Operator console (`frontend/`).** Open http://localhost:5173, keep the role selector on *SRE on call*, and use *Scenario Runner → Run scenario A end to end*, then follow the Guided view (next section).
+
+- **Real API vs mock mode.** The two variables above are required for the real API. The committed defaults (`frontend/.env.development`, `.env.production`) are `VITE_USE_MOCKS=true` and `VITE_API_BASE=http://localhost:8080`:
+  a plain `npm run dev` runs the UI against built-in **mock data with no backend at all** (fallback for when Docker or Java is unavailable; mock panels are badged). It does not show real results.
+- **API port.** The API defaults to **8001** (`SERVER_PORT`), so `VITE_API_BASE` must say 8001 unless you started the API on another port. To use **8080** (the nginx load-balancer template in `stack/lb/nginx.conf`, not part of the demo), start the API with `SERVER_PORT=8080` and set `VITE_API_BASE=http://localhost:8080`.
+- **Console port and CORS.** The API allows the origins `http://localhost:5173`, `http://127.0.0.1:5173` and `http://localhost:5174`. If another process holds 5173 Vite moves to 5174 (still allowed); for any other origin set `CORS_ALLOWED_ORIGINS`.
+- **Personal overrides** go in `frontend/.env.development.local` (git-ignored; never commit it). Production build: `cd frontend && npm run build` (output `frontend/dist/`, also ignored).
 
 - **The API listens on 8001, not 8080.** 8080 appears only in `stack/lb/nginx.conf`, a load-balancer template that is not part of the demo.
 - Without the worker, `POST …/actions` still answers `202 QUEUED`; nothing is applied until a worker runs.
@@ -57,7 +82,13 @@ cd frontend && npm install && npm run dev                                       
 
 ## Demo path: scenario A, end to end
 
-Full script with talk track: [docs/DEMO-SCRIPT.md](docs/DEMO-SCRIPT.md). The calls, as run against this build:
+Full script with talk track: [docs/DEMO-SCRIPT.md](docs/DEMO-SCRIPT.md).
+
+**In the console** (verified against the real API): *Scenario Runner → Run scenario A end to end* replays the fixture, attributes the cause and opens `INC-0001` in the **Guided view** (Found → Cause → Plan → Approve → Fix → Verified).
+Click **Propose plan** (the safety gate **holds** it: blast radius and autonomy level), **Approve fix**, **Run fix** (queued; the worker applies it), then **Close incident** once it shows *Fixed and verified*, labelled `simulated`.
+*Show details* under each step opens the attribution with evidence and ruled-out alternatives, the recovery ladder, the eight-guard gate table, the blast radius and the history. The *Expert view* toggle shows the same incident with every panel open.
+
+**The same flow with curl** (backup; also what the console calls):
 
 ```bash
 B=localhost:8001; J='Content-Type: application/json'
@@ -97,7 +128,7 @@ All endpoints, error codes and event types: [docs/API-CONTRACT.md](docs/API-CONT
 | `app/src/main/resources/db/migration/` | Flyway `V1`–`V9` |
 | `config/` | `slo`, `attribution`, `impact`, `ladder`, `safety`, `verification`, `agent`, `roles`, `directory` YAML; re-read when the file changes |
 | `fixtures/`, `tests/acceptance/` | Organizer scenarios and expected numbers (`fixtures/corrected/` is the reading we use) |
-| `frontend/` | React + Vite + Tailwind **stub**: polls `/readyz` and shows a badge |
+| `frontend/` | React + Vite + Tailwind operator console: Dashboard, Scenario Runner, Services, Incidents (Guided and Expert views, plan and safety gate, history), SLO config. `src/api.ts` is the only code that talks to the backend; `src/mocks/` is the mock transport |
 | `stack/`, `tools/` | Organizer-provided telemetry stack, nginx template and fixture scripts; not wired into the app |
 | `docs/` | `API-CONTRACT.md` (endpoints, errors, events), `IMPACT.md`, `statement.md`, ADRs, evidence table, demo script |
 
@@ -112,7 +143,7 @@ Not written: a chaos test of Collector/LLM outages, a regenerated-seed run (`too
 
 ## Known limitations
 
-- **No operator UI.** `frontend/` shows API readiness only. The demo is `curl` plus JSON. `PLAN.md` slices P6 and P12 are open.
+- **The operator console covers the incident flow, not the agent.** It has no screens for `POST /incidents/{id}/agent/run`, `PUT /incidents/{id}/autonomy`, the kill switch (`/agent/kill-switch`), action undo, plan editing, a trajectory replay or a calibration page; use the API for those. Some panels are labelled `mock` even against the real API: the dashboard's worker, outbox-queue and action counters have no endpoint behind them. The header's AI indicator reads `checks.ai` from `/readyz`, which the API does not report, so it shows unknown. Plain `npm run dev` is **mock mode** (see Run).
 - **Fixtures only.** Every telemetry port has a fixture adapter and nothing else. No Prometheus, Loki or Tempo adapter; `stack/` is not connected to the app.
 - **Attribution is rules** (`config/attribution.yaml`), and the operator wording is templates. Where the evidence is thin it declines (`NEEDS_REVIEW`) rather than guesses. Scenario **H** and **Q** are declined by attribution in this build (observed for H), so the no-loop and injection-end-to-end demos cannot run from the fixtures; injection handling is tested on a planted attributed dataset.
 - **Remediation is simulated** (`app/.../remediation/SimulatedClusterRemediation.java`, Postgres tables `sim_objects`, `sim_changes`). No GitOps, no git-PR adapter, no saga compensation.

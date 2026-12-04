@@ -17,6 +17,9 @@ buildNumber.properties
 .classpath
 
 .env
+.env.local
+.env.*.local
+*.local
 node_modules/
 data/
 
