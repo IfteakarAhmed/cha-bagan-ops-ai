@@ -32,18 +32,16 @@ export function IndicatorPanel({ r, reading }: { r: SliResult; reading: string }
 
       {ladder && (
         <Card title="Burn-rate ladder: long + short window together">
-          <div className="grid gap-3 xl:grid-cols-[1fr_1fr_14rem]">
+          <div className="grid gap-3 xl:grid-cols-2">
             <TierTable ev={ladder.clean_prior} active={ladder.decision.assumption_used === 'clean_prior'} />
             <TierTable ev={ladder.extrapolate} active={ladder.decision.assumption_used === 'extrapolate'} />
-            <div className="rounded border border-slate-800 p-3">
-              <div className="text-xs text-slate-500">Single window ({ladder.single_window.window}) for comparison</div>
-              <div className="mt-1 font-mono text-lg text-slate-100">{burn(ladder.single_window.burn_rate)}</div>
-              <div className="text-xs text-slate-400">error rate {pct(ladder.single_window.error_rate, 2)}</div>
-              <div className="mt-2 text-xs text-slate-400">
-                A single-window alert would exceed tier {ladder.single_window.tiers_exceeded.length ? ladder.single_window.tiers_exceeded.join(', ') : 'none'}.
-              </div>
-              <div className="mt-2 text-xs text-slate-500">{ladder.single_window.note}</div>
-            </div>
+          </div>
+          <div className="mt-3 flex flex-wrap items-center gap-x-8 gap-y-1 rounded border border-slate-800 p-3 text-xs">
+            <span className="text-slate-500">Single window ({ladder.single_window.window}) for comparison</span>
+            <span className="font-mono text-lg text-slate-100">{burn(ladder.single_window.burn_rate)}</span>
+            <span className="text-slate-400">error rate {pct(ladder.single_window.error_rate, 2)}</span>
+            <span className="text-slate-400">a single-window alert would exceed tier {ladder.single_window.tiers_exceeded.length ? ladder.single_window.tiers_exceeded.join(', ') : 'none'}</span>
+            <span className="text-slate-500">{ladder.single_window.note}</span>
           </div>
         </Card>
       )}

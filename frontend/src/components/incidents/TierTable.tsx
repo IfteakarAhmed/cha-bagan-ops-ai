@@ -13,25 +13,25 @@ export function TierTable({ ev, active }: { ev: AssumptionEval; active: boolean 
       <table className="w-full text-xs">
         <thead className="text-left text-slate-500">
           <tr>
-            <th className="py-1">Tier</th>
-            <th>Long window</th>
-            <th>Short window</th>
-            <th>Threshold</th>
-            <th className="text-right">Result</th>
+            <th className="px-2 py-1">Tier</th>
+            <th className="px-2">Long window</th>
+            <th className="px-2">Short window</th>
+            <th className="px-2">Threshold</th>
+            <th className="px-2 text-right">Result</th>
           </tr>
         </thead>
         <tbody className="font-mono text-slate-300">
           {ev.tiers.map((t) => (
             <tr key={t.tier} className="border-t border-slate-800">
-              <td className="py-1">{t.tier}</td>
-              <td className={t.long_exceeds ? 'text-red-300' : ''}>
+              <td className="px-2 py-1.5">{t.tier}</td>
+              <td className={`whitespace-nowrap px-2 ${t.long_exceeds ? 'text-red-300' : ''}`}>
                 {t.long_window} {burn(t.long_burn)}
               </td>
-              <td className={t.short_exceeds ? 'text-red-300' : ''}>
+              <td className={`whitespace-nowrap px-2 ${t.short_exceeds ? 'text-red-300' : ''}`}>
                 {t.short_window} {burn(t.short_burn)}
               </td>
-              <td>≥ {burn(t.factor)}</td>
-              <td className="text-right">{t.fires ? <Badge tone="bad">fired</Badge> : <Badge>not fired</Badge>}</td>
+              <td className="whitespace-nowrap px-2">≥ {burn(t.factor)}</td>
+              <td className="whitespace-nowrap px-2 text-right">{t.fires ? <Badge tone="bad">fired</Badge> : <Badge>not fired</Badge>}</td>
             </tr>
           ))}
         </tbody>

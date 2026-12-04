@@ -38,13 +38,23 @@ export function SloConfigPage() {
   const edit = (p: Partial<Draft>) => setDraft({ ...d, ...p })
 
   async function save() {
+    const objective = Number(d.objectivePct) / 100
+    const windowDays = Number(d.windowDays)
+    if (d.objectivePct.trim() === '' || !Number.isFinite(objective) || !(objective > 0 && objective < 1)) {
+      setError('Objective must be a percentage between 0 and 100 (exclusive), for example 99.9.')
+      return
+    }
+    if (d.windowDays.trim() === '' || !Number.isInteger(windowDays) || windowDays <= 0) {
+      setError('Budget window must be a positive whole number of days.')
+      return
+    }
     setSaving(true)
     setError(null)
     try {
       const res = await api.putSlo({
         service: svc.service,
-        objective: Number(d.objectivePct) / 100,
-        window_days: Number(d.windowDays),
+        objective,
+        window_days: windowDays,
         exclusions: d.exclusions,
         long_window_assumption: d.assumption,
       })
