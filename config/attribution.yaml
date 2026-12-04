@@ -132,6 +132,16 @@ stats_fallback:
 upstream_health:
   - { metric: kube_deployment_status_replicas_ready, label: deployment }
 
+# An upstream that is not serving at all (every upstream_health signal at or below zero) explains the listed failure
+# modes by itself: its hosts are gone, so ejection / no-healthy-upstream signals are consequences, not causes. The
+# cause is then a revision in the lookback, on an object tied to that upstream, whose changed field's last path
+# segment the upstream's own error/fatal log names (log text is untrusted: matched as evidence, never followed).
+upstream_down:
+  failure_modes: [no_healthy_upstream]
+  mechanism: upstream_unavailable
+  description: "the upstream has no ready replica; a configuration change that its own error log names took it down"
+  object_kinds: [DestinationRule]
+
 # ---------------------------------------------------------------------------------------------------------------
 # Non-config causes.
 canary:

@@ -45,11 +45,11 @@ final class SloConfigLoader {
             Map<String, Object> s = asMap(e.getValue(), "services." + e.getKey());
             Map<String, Object> metrics = s.get("metrics") == null ? Map.of() : asMap(s.get("metrics"), "metrics");
             services.put(e.getKey(), new ServiceSlo(e.getKey(), !Boolean.FALSE.equals(s.get("edge_path")),
-                    str(s.get("measured_at"), "gateway-edge"), number(s, "objective", e.getKey()).doubleValue(),
+                    required(s, "measured_at", e.getKey()), number(s, "objective", e.getKey()).doubleValue(),
                     number(s, "window_days", e.getKey()).intValue(),
                     BudgetingMethod.parse(str(s.get("budgeting_method"), "occurrences")),
-                    str(metrics.get("requests"), "http_requests_total"),
-                    str(metrics.get("errors"), "http_requests_errors_total"),
+                    required(metrics, "requests", e.getKey() + ".metrics"),
+                    required(metrics, "errors", e.getKey() + ".metrics"),
                     new LinkedHashSet<>(strings(s.get("failure_outcomes"), List.of("error")))));
         }
         if (services.isEmpty()) {
@@ -143,6 +143,15 @@ final class SloConfigLoader {
             return n;
         }
         throw new IllegalArgumentException(where + ": '" + key + "' must be a number");
+    }
+
+    /** A value the configuration must state: no default names a service or a series of one dataset. */
+    private static String required(Map<String, Object> m, String key, String where) {
+        Object v = m.get(key);
+        if (v == null || v.toString().isBlank()) {
+            throw new IllegalArgumentException("services." + where + ": '" + key + "' is required (no default is assumed)");
+        }
+        return v.toString();
     }
 
     private static String str(Object o, String fallback) {

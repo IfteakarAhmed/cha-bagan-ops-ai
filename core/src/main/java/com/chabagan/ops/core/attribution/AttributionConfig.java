@@ -23,7 +23,19 @@ public record AttributionConfig(
         List<HealthSignal> upstreamHealth,
         Canary canary,
         Pod pod,
-        StatsFallback statsFallback) {
+        StatsFallback statsFallback,
+        UpstreamDown upstreamDown) {
+
+    /** Without an upstream-down rule: an absent upstream is not treated as a cause of its own. */
+    public AttributionConfig(Duration lookback, int queryLimit, int requestRowLimit, List<FailureModeRule> failureModes,
+            List<MessageHint> logMessageHints, List<String> failureLogLevels, MessageKeys logMessageKeys,
+            List<String> spanUpstreamKeys, List<String> failureOutcomes, List<FlagSeries> flagSeries,
+            List<Mechanism> mechanisms, List<HealthSignal> upstreamHealth, Canary canary, Pod pod,
+            StatsFallback statsFallback) {
+        this(lookback, queryLimit, requestRowLimit, failureModes, logMessageHints, failureLogLevels, logMessageKeys,
+                spanUpstreamKeys, failureOutcomes, flagSeries, mechanisms, upstreamHealth, canary, pod, statsFallback,
+                null);
+    }
 
     /** Without a stats fallback: a mechanism is chosen only from a collected distinguishing metric. */
     public AttributionConfig(Duration lookback, int queryLimit, int requestRowLimit, List<FailureModeRule> failureModes,
@@ -31,7 +43,7 @@ public record AttributionConfig(
             List<String> spanUpstreamKeys, List<String> failureOutcomes, List<FlagSeries> flagSeries,
             List<Mechanism> mechanisms, List<HealthSignal> upstreamHealth, Canary canary, Pod pod) {
         this(lookback, queryLimit, requestRowLimit, failureModes, logMessageHints, failureLogLevels, logMessageKeys,
-                spanUpstreamKeys, failureOutcomes, flagSeries, mechanisms, upstreamHealth, canary, pod, null);
+                spanUpstreamKeys, failureOutcomes, flagSeries, mechanisms, upstreamHealth, canary, pod, null, null);
     }
 
     /** Reporter side a flag rule applies to. */
@@ -138,6 +150,28 @@ public record AttributionConfig(
         public StatsFallback {
             objectKeys = objectKeys == null ? List.of() : List.copyOf(objectKeys);
             symptomSeries = symptomSeries == null ? List.of() : List.copyOf(symptomSeries);
+        }
+    }
+
+    /**
+     * An upstream that no longer serves at all (every health signal at or below zero) explains the failure modes
+     * listed in {@code failureModes}: hosts are "ejected" or "unready" because none is left, so the mesh limits that
+     * usually explain such a mode are consequences. The cause is then a change, within the lookback, on an object tied
+     * to that upstream and implicated by the upstream's own failure log (the log names the changed field's leaf key).
+     * {@code mechanismId} and {@code description} name the mechanism the way a catalog entry would.
+     */
+    public record UpstreamDown(List<String> failureModes, String mechanismId, String description,
+            List<String> objectKinds) {
+        public UpstreamDown {
+            failureModes = failureModes == null ? List.of() : List.copyOf(failureModes);
+            objectKinds = objectKinds == null ? List.of() : List.copyOf(objectKinds);
+            if (mechanismId == null || mechanismId.isBlank()) {
+                throw new IllegalArgumentException("upstream_down.mechanism is required");
+            }
+        }
+
+        public boolean kindMatches(String kind) {
+            return objectKinds.isEmpty() || objectKinds.contains(kind);
         }
     }
 

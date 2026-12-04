@@ -226,7 +226,8 @@ class ImpactGoldenTest {
         assertThat(sev1).as("page-burn scenarios").isPositive();
         assertThat(sev2).as("confined scenarios").isGreaterThanOrEqualTo(2);
         assertThat(sev3).as("ticket-only scenarios").isPositive();
-        assertThat(unattributed).as("declined scenarios").isGreaterThanOrEqualTo(2);
+        assertThat(unattributed).as("declined scenarios (the retry scenario names no cause; the failed-remediation one is now attributed)")
+                .isPositive();
     }
 
     @Test
