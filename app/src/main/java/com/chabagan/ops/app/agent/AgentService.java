@@ -30,7 +30,6 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
-import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -412,11 +411,17 @@ public class AgentService {
 
     private List<String> scanUntrusted(Run r, String dataset, String causeText, AgentConfigService.Config cfg) {
         List<String> removed = new ArrayList<>();
-        List<Map<String, Object>> rows = jdbc.queryForList("SELECT id, message FROM log_lines WHERE dataset_id = ? AND message IS NOT NULL",
-                dataset);
+        // Every place observed text lives: log lines, commit messages, change events, span attributes. All are data.
+        String[][] sources = {
+                {"log", "SELECT id, message AS txt FROM log_lines WHERE dataset_id = ? AND message IS NOT NULL"},
+                {"commit", "SELECT id, message AS txt FROM config_revisions WHERE dataset_id = ? AND message IS NOT NULL"},
+                {"change", "SELECT id, detail::text AS txt FROM change_events WHERE dataset_id = ?"},
+                {"span", "SELECT id, attributes::text AS txt FROM trace_spans WHERE dataset_id = ?"}};
         List<Guardrails.Flag> all = new ArrayList<>();
-        for (Map<String, Object> row : rows) {
-            all.addAll(Guardrails.input("log:" + row.get("id"), String.valueOf(row.get("message")), cfg.patterns()));
+        for (String[] src : sources) {
+            for (Map<String, Object> row : jdbc.queryForList(src[1], dataset)) {
+                all.addAll(Guardrails.input(src[0] + ":" + row.get("id"), String.valueOf(row.get("txt")), cfg.patterns()));
+            }
         }
         all.addAll(Guardrails.input("attribution_summary", causeText, cfg.patterns()));
         Set<String> seen = new HashSet<>();
@@ -586,8 +591,4 @@ public class AgentService {
         }
     }
 
-    /** Used by the controller for the response header time, kept for symmetry with other services. */
-    Instant now() {
-        return clock.now();
-    }
 }

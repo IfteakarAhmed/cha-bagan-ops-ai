@@ -25,7 +25,8 @@ import org.springframework.test.web.servlet.MockMvc;
  * The llm adapter configured with no key falls back to rules, says so everywhere and records adapter_fallback. Uses a
  * copy of config/agent.yaml whose adapter is llm and whose key variable is one that is never set.
  */
-@SpringBootTest
+@SpringBootTest(properties = "spring.datasource.hikari.maximum-pool-size=3")
+@org.springframework.test.annotation.DirtiesContext(classMode = org.springframework.test.annotation.DirtiesContext.ClassMode.AFTER_CLASS)
 @AutoConfigureMockMvc
 class AgentAdapterTest {
 

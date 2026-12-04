@@ -25,7 +25,8 @@ import org.springframework.test.web.servlet.MockMvc;
  * The fault adapter replays fixtures/agentic/llm-faults.json. The first output is malformed JSON and the second cites
  * invented evidence: both are rejected by the output guardrail, recorded, and the plan still comes from the ladder.
  */
-@SpringBootTest
+@SpringBootTest(properties = "spring.datasource.hikari.maximum-pool-size=3")
+@org.springframework.test.annotation.DirtiesContext(classMode = org.springframework.test.annotation.DirtiesContext.ClassMode.AFTER_CLASS)
 @AutoConfigureMockMvc
 class AgentFaultTest {
 
