@@ -42,9 +42,28 @@ Full plan and progress checklist: `PLAN.md`. Spec: `docs/statement.md` (Part II 
 - Code, comments, commit messages and UI text in English.
 - Prefer simple, readable code over clever code. No new dependency without a reason.
 
-## Commands (fill in during P0)
-- Start DB: `docker compose up -d db`
-- Backend: `./mvnw -pl app spring-boot:run` (profile `api` or `worker`)
-- Frontend: `cd frontend && npm run dev`
-- Tests: `./mvnw verify`
-- Reset + seed demo data: `POST /admin/reset`
+## Team rules (parallel sessions, one worktree each)
+Members: A = lead/backend, B = frontend, C = AI/agent, D = ops/presentation.
+- **Flyway version ranges** (never reuse another member's range): A `V1`–`V49`, C `V50`–`V69`, D `V70`–`V89`. B has no migrations.
+- **Package ownership** (base package `com.chabagan.ops`; edit only your own, ask the owner for changes elsewhere):
+  - A: `core/{observe,slo,attribution,impact,incident,safety,remediation}` and `app/{ingest,api,store}`
+  - C: `core/agent` and `app/agent`
+  - D: `scripts/`, `stack/`, `app/ops`
+  - B: `frontend/` only
+- Shared files (`pom.xml`, `application.yml`, `CLAUDE.md`, `PLAN.md`): keep edits small; merge to main at least every 2 h; main must always build.
+
+## Commands
+Maven needs **JDK 21** (the machine default may be newer). Set it once per shell:
+```
+export JAVA_HOME=$(/usr/libexec/java_home -v 21)   # macOS; on Linux point JAVA_HOME at a JDK 21
+```
+- Start DB (Postgres 16, host port **5433**, override with `DB_PORT`): `docker compose up -d db`
+- Build the jar once (skips nothing; needs DB): `./mvnw verify` → `app/target/app-0.1.0-SNAPSHOT.jar` (one jar, both profiles). Quick rebuild without tests: `./mvnw -q package -DskipTests`
+- Backend API (port 8001, `SERVER_PORT` to change): `java -jar app/target/app-0.1.0-SNAPSHOT.jar --spring.profiles.active=api` (`api` is also the default)
+- Worker (health only, port 8003, `WORKER_PORT`): `java -jar app/target/app-0.1.0-SNAPSHOT.jar --spring.profiles.active=worker`
+- Frontend (port 5173, proxies `/healthz` and `/readyz` to 8001): `cd frontend && npm install && npm run dev`
+- Frontend production build: `cd frontend && npm run build` (output `frontend/dist/`, git-ignored)
+- Tests (needs the DB up; includes ArchUnit): `./mvnw verify`
+- Health: `GET /healthz` (process), `GET /readyz` (checks the DB)
+- Reset + seed demo data: `POST /admin/reset` (not built yet; `events` allows TRUNCATE for this)
+- DB settings come from env (`DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`); see `.env.example`.

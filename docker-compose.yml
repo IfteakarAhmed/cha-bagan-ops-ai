@@ -1,0 +1,22 @@
+# Local Postgres for the app and the worker. (The Part II telemetry stack lives in stack/.)
+# Host port is 5433 because 5432 is taken by Postgres.app on the dev machines.
+services:
+  db:
+    image: postgres:16
+    container_name: chabagan-db
+    environment:
+      POSTGRES_DB: ${DB_NAME:-chabagan}
+      POSTGRES_USER: ${DB_USER:-chabagan}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-chabagan}
+    ports:
+      - "${DB_PORT:-5433}:5432"
+    volumes:
+      - chabagan-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-chabagan} -d ${DB_NAME:-chabagan}"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+volumes:
+  chabagan-pgdata:

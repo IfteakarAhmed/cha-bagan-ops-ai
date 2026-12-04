@@ -1,0 +1,15 @@
+spring:
+  application:
+    name: cha-bagan-ops-ai
+  profiles:
+    default: api          # run with no profile = api; use --spring.profiles.active=worker for the worker
+  datasource:
+    url: jdbc:postgresql://${DB_HOST:localhost}:${DB_PORT:5433}/${DB_NAME:chabagan}
+    username: ${DB_USER:chabagan}
+    password: ${DB_PASSWORD:chabagan}
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+
+server:
+  port: ${SERVER_PORT:8001}

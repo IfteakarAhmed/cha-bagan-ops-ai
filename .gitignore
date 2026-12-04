@@ -19,3 +19,8 @@ buildNumber.properties
 .env
 node_modules/
 data/
+
+# Project
+frontend/dist/
+.idea/
+.DS_Store
