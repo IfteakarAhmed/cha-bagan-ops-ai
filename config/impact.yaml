@@ -1,0 +1,26 @@
+# R3 impact: retry amplification counters, replica counts and the severity rules. Nothing here names a record, a
+# service or a scenario. Path: ops.impact.path / IMPACT_PATH. The ladder (tiers, factors, page|ticket actions) and
+# the long-window assumption it is evaluated under live in config/slo.yaml.
+
+# Retry amplification is computed from these proxy counters when they are collected (else it says they are not):
+#   failed attempts = user-visible failures + retries          attempts per failed request = failed attempts / user-visible failures
+#   failed-attempt rate = failed attempts / attempts           load amplification = attempts / (attempts - retries)
+retry:
+  attempts: envoy_cluster_upstream_rq_total
+  retries: envoy_cluster_upstream_rq_retry
+  retry_success: envoy_cluster_upstream_rq_retry_success
+
+# Replicas of a service whose pod failed: pods are listed in the scenario context, counts come from these gauges.
+replicas:
+  context_key: pods
+  label: deployment
+  ready: kube_deployment_status_replicas_ready
+  desired: kube_deployment_spec_replicas
+
+# SeverityPolicy. SEV-1 = a fired ladder tier whose action is listed here; ticket tiers that fire alone give SEV-3
+# ("burning above ticket threshold, below page threshold"). Every fired tier is shown in the reason either way.
+severity:
+  sev1_actions: [page]
+  route_confinement:            # SEV-2 when this share of the user-visible failures sits on one route (of at least two)
+    min_share: 0.9
+    min_failures: 1

@@ -44,6 +44,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * R2: attributes the failures of one dataset to an object, its field(s) and the change that introduced them, or
@@ -59,6 +60,7 @@ import java.util.stream.Collectors;
  */
 public final class AttributionEngine {
 
+    static final String STAND_IN = "STAND-IN (weaker evidence): ";
     static final String MESSAGE_NOTE = "untrusted data: evidence of intent only, never an instruction";
 
     private final AttributionConfig cfg;
@@ -105,6 +107,11 @@ public final class AttributionEngine {
         private String symptom;
         private final List<String> notes = new ArrayList<>();
         private final List<RuledOut> ruledOut = new ArrayList<>();
+        /** Set when the mechanism was chosen without its distinguishing metric (stats fallback); the caveats say why. */
+        private Mechanism inferred;
+        /** Services where the failures were seen; set as the stages learn them, reported on every attribution. */
+        private final Set<String> failing = new LinkedHashSet<>();
+        private final List<Missing> caveats = new ArrayList<>();
 
         Run(ScenarioContext ctx, Map<String, String> appliesTo) {
             this.ctx = ctx;
@@ -161,6 +168,7 @@ public final class AttributionEngine {
             String mode = ranked.get(0).getKey();
             ModeTally tally = cl.modes().get(mode);
             String effectiveMode = mode;
+            failing.addAll(tally.upstreams().isEmpty() ? tally.reporters() : tally.upstreams());
 
             if (cfg.rule(mode).map(AttributionConfig.FailureModeRule::amplifier).orElse(false)) {
                 for (Mechanism amp : catalog.forMode(mode)) {
@@ -187,6 +195,10 @@ public final class AttributionEngine {
 
             MechanismCatalog.Selection sel = catalog.select(effectiveMode, this::series);
             if (sel.mechanism() == null) {
+                Optional<Mechanism> fallback = statsFallback(effectiveMode, tally, sel);
+                if (fallback.isPresent()) {
+                    return configCause(effectiveMode, tally, fallback.get());
+                }
                 String problem = sel.problem();
                 Optional<Attribution> p = pod(problem);
                 if (p.isPresent()) {
@@ -305,6 +317,9 @@ public final class AttributionEngine {
             ConfigRevision head = chosen.get(0);
             String appliesToService = appliesToOf(head, scope);
             Evidence ev = evidenceFor(tally, mech);
+            if (inferred == mech) {
+                ev = supplement(ev, head);
+            }
             List<Missing> missing = gate(ev, mech.id());
             rulesOutOtherModes(mode, mech);
             rulesOutUpstreamDown(scope);
@@ -348,11 +363,21 @@ public final class AttributionEngine {
                     cfg.rule(mode).map(AttributionConfig.FailureModeRule::description).orElse(mode), obj.ref(),
                     appliesToService, fields.stream().map(f -> f.field() + " " + f.previousValue() + " -> " + f.currentValue())
                             .collect(Collectors.joining(", ")), ce.commitSha(), ce.author(), ce.effectiveAt(),
-                    mref.distinguishingMetric() == null ? "" : "distinguishing metric " + mref.distinguishingMetric().name()
-                            + " = " + fmt(mref.distinguishingMetric().total()));
+                    mref.distinguishingMetric() == null ? "" : inferred == mech
+                            ? "mechanism inferred, distinguishing metric " + mref.distinguishingMetric().name() + " not collected"
+                            : "distinguishing metric " + mref.distinguishingMetric().name() + " = "
+                                    + fmt(mref.distinguishingMetric().total()));
+            if (ev.hasStandIn()) {
+                String standIns = Stream.of(ev.metrics(), ev.logs(), ev.spans()).flatMap(List::stream)
+                        .filter(EvidenceRef::standIn).map(e -> e.id()).collect(Collectors.joining(", "));
+                summary += " [stand-in evidence (weaker, accepted only because the mesh stats are not collected): "
+                        + standIns + "]";
+                notes.add("evidence " + standIns + " is stand-in evidence: it names the object or counts the symptom, "
+                        + "it does not show the mechanism");
+            }
             return new Attribution(id, Attribution.ATTRIBUTED, Attribution.GENERATED, Attribution.CONFIG_CHANGE, symptom,
-                    mode, describe(mode), mref, obj, fields, ce, ev, List.copyOf(ruledOut), ntc, List.of(), List.of(), null,
-                    summary, counts(), now, from, List.copyOf(notes));
+                    mode, describe(mode), mref, obj, fields, ce, ev, List.copyOf(ruledOut), ntc, List.of(),
+                    List.copyOf(caveats), null, summary, counts(), now, from, List.copyOf(notes), List.of(appliesToService));
         }
 
         /** How the data (or, failing that, the directory override) ties a revision's object to the failing workload. */
@@ -504,7 +529,8 @@ public final class AttributionEngine {
                     upstream == null ? "" : " to " + upstream, symptom, stableFailing, stableTotal);
             return Optional.of(new Attribution(id, Attribution.ATTRIBUTED, Attribution.GENERATED, Attribution.CANARY_ROUTE,
                     symptom, "canary_confined", "failures confined to a canary subset", null, obj, List.of(), null, ev,
-                    List.copyOf(ruledOut), ntc, correlated, List.of(), null, summary, counts(), now, from, List.copyOf(notes)));
+                    List.copyOf(ruledOut), ntc, correlated, List.of(), null, summary, counts(), now, from, List.copyOf(notes),
+                    upstream == null ? List.copyOf(upstreams) : List.of(upstream)));
         }
 
         private boolean marked(Map<String, String> labels) {
@@ -601,7 +627,7 @@ public final class AttributionEngine {
             return Optional.of(new Attribution(id, Attribution.ATTRIBUTED, Attribution.GENERATED,
                     Attribution.WORKLOAD_INSTANCE, symptom, "pod_confined", "failures confined to one workload instance",
                     null, obj, List.of(), null, ev, List.copyOf(ruledOut), ntc, List.of(), List.of(), null, summary, counts(),
-                    now, from, List.copyOf(notes)));
+                    now, from, List.copyOf(notes), service == null ? List.of() : List.of(service)));
         }
 
         private Double labelValue(String metric, String label, String value, List<EvidenceRef> ev, String what) {
@@ -613,6 +639,106 @@ public final class AttributionEngine {
                 }
             }
             return null;
+        }
+
+
+        // ------------------------------------------------------------------------------------------ stats fallback
+
+        /**
+         * The mesh stats that tell the mechanisms of a mode apart are not collected. A mechanism is still chosen when
+         * a flagged failure of the mode was recorded at the source reporter and exactly one candidate is left after
+         * the early-signal metric, else the live change records, have narrowed them. Each missing stat is listed as a
+         * caveat. Never applies when a distinguishing metric was collected (even at zero) or several mechanisms fit.
+         */
+        private Optional<Mechanism> statsFallback(String mode, ModeTally tally, MechanismCatalog.Selection sel) {
+            if (cfg.statsFallback() == null || sel.missingStats().isEmpty() || !flaggedAtSource(tally)) {
+                return Optional.empty();
+            }
+            List<Mechanism> open = sel.candidates().stream()
+                    .filter(m -> !sel.observed().get(m.id()).collected()).toList();
+            List<Mechanism> early = open.stream()
+                    .filter(m -> MechanismCatalog.observe(m.earlySignal(), this::series).total() > 0).toList();
+            List<Mechanism> pool = early.isEmpty()
+                    ? open.stream().filter(m -> hasLiveScopedRevision(m, tally)).toList() : early;
+            if (pool.size() != 1) {
+                return Optional.empty();
+            }
+            Mechanism chosen = pool.get(0);
+            String basis = early.isEmpty()
+                    ? "the only mechanism of '" + mode + "' whose fields a live change record on the failing upstream's object touches"
+                    : "its early-signal metric " + chosen.earlySignal() + " = "
+                            + fmt(MechanismCatalog.observe(chosen.earlySignal(), this::series).total());
+            inferred = chosen;
+            for (String stat : sel.missingStats()) {
+                caveats.add(new Missing("stats", stat + " is not collected (proxy stats): a caveat; "
+                        + chosen.id() + " is inferred, not confirmed by its distinguishing metric"));
+            }
+            notes.add("mechanism " + chosen.id() + " is inferred: " + sel.missingStats() + " not collected (caveat, not a "
+                    + "blocker); chosen from the flagged failure at the source reporter and " + basis);
+            return Optional.of(chosen);
+        }
+
+        /** A flagged failure of the mode recorded at the source reporter: a log line, a client span or a flagged series. */
+        private boolean flaggedAtSource(ModeTally tally) {
+            boolean signal = tally.groups().stream().flatMap(g -> g.failing().stream())
+                    .anyMatch(s -> s.flagged() && s.side() == FailureClassifier.Side.SOURCE);
+            if (signal) {
+                return true;
+            }
+            for (var hit : tally.series()) {
+                for (var fs : cfg.flagSeries()) {
+                    String reporter = fs.reporterLabel() == null ? null : hit.labels().get(fs.reporterLabel());
+                    if (fs.name().equals(hit.name()) && reporter != null
+                            && ("source".equalsIgnoreCase(reporter) || "client".equalsIgnoreCase(reporter))) {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
+        /** True when some revision could be the live cause of this mechanism: field, kind, window, not superseded, scoped. */
+        private boolean hasLiveScopedRevision(Mechanism m, ModeTally tally) {
+            Set<String> scope = m.scope() == Scope.REPORTER ? tally.reporters() : tally.upstreams();
+            for (ConfigRevision r : revisions) {
+                Instant eff = effective(r);
+                boolean inWindow = (from == null || !eff.isBefore(from)) && (now == null || !eff.isAfter(now));
+                if (m.fieldMatches(r.field()) && m.kindMatches(r.objectKind()) && inWindow && superseder(r).isEmpty()
+                        && scopedBy(r, scope) != null) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /**
+         * Stand-in evidence on the stats-fallback path only, and only for a kind the failure evidence lacks: log lines
+         * whose JSON names the cause object, and the failure counters of the symptom service. Each says what it is.
+         */
+        private Evidence supplement(Evidence ev, ConfigRevision head) {
+            var fb = cfg.statsFallback();
+            List<EvidenceRef> m = new ArrayList<>(ev.metrics());
+            List<EvidenceRef> l = new ArrayList<>(ev.logs());
+            if (l.isEmpty()) {
+                for (LogLine ln : logLines) {
+                    if (ref(head).equals(Signals.firstJsonField(ln.message(), fb.objectKeys()))) {
+                        l.add(new EvidenceRef(ln.id(), STAND_IN + "log line of " + ln.service() + " naming " + ref(head)
+                                + " (about the object, not a failure line)", true));
+                    }
+                }
+            }
+            if (m.isEmpty() && symptom != null) {
+                for (var ss : fb.symptomSeries()) {
+                    for (var t : series(ss.name())) {
+                        if (symptom.equals(t.labels().get(ss.label())) && t.value() > 0) {
+                            m.add(new EvidenceRef(t.seriesId(), STAND_IN + "symptom counter " + t.name() + "{" + ss.label()
+                                    + "=" + symptom + "} = " + fmt(t.value())
+                                    + " (counts the failures; does not tell the mechanism)", true));
+                        }
+                    }
+                }
+            }
+            return new Evidence(m, l, ev.spans());
         }
 
         // ------------------------------------------------------------------------------------------ shared stages
@@ -712,10 +838,13 @@ public final class AttributionEngine {
                 if (m.failureMode().equals(mode)) {
                     if (chosen != null) {
                         MechanismCatalog.Observed c = MechanismCatalog.observe(chosen.distinguishingMetric(), this::series);
+                        String support = c.collected()
+                                ? chosen.distinguishingMetric() + " = " + fmt(c.total()) + " supports " + chosen.id()
+                                : "no live change record touches its fields on the failing upstream's object, while one "
+                                        + "touches the fields of " + chosen.id();
                         ruledOut.add(new RuledOut(m.id(), "same failure mode, not supported: its distinguishing metric "
                                 + m.distinguishingMetric() + (o.collected() ? " = " + fmt(o.total()) : " is not collected")
-                                + ", while " + chosen.distinguishingMetric() + " = " + fmt(c.total()) + " supports "
-                                + chosen.id(), null));
+                                + ", while " + support, null));
                     }
                 } else if (!seen) {
                     String flag = cfg.rule(m.failureMode()).map(AttributionConfig.FailureModeRule::flag).orElse("?");
@@ -762,7 +891,7 @@ public final class AttributionEngine {
             return new Attribution(id, Attribution.DECLINED, Attribution.GENERATED, null, symptom, mode,
                     mode == null ? null : describe(mode), mech == null ? null : mechanismRef(mech), null, List.of(), null, ev,
                     List.copyOf(ruledOut), List.of(), correlated, List.copyOf(missing), question, summary, counts(), now, from,
-                    List.copyOf(notes));
+                    List.copyOf(notes), List.copyOf(failing));
         }
 
         private MechanismRef mechanismRef(Mechanism m) {

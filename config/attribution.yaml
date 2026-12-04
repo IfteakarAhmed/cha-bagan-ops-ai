@@ -115,6 +115,19 @@ mechanisms:
       - "http[*].retries.*"
     distinguishing_metric: envoy_cluster_upstream_rq_retry
 
+# Stats fallback. When none of the mesh stats that tell the mechanisms of a failure mode apart is collected (proxy
+# stats matcher), the mechanism may still be chosen if (1) a flagged failure of that mode was recorded at the source
+# reporter, and (2) exactly one candidate mechanism is left after the early-signal metric and the live change records
+# (a revision that took effect in the lookback, on a field of the mechanism, on the object tied to the failing
+# upstream) have been applied. The attribution then lists the missing stat under missing_evidence as a caveat. The
+# evidence gate (metric + log + span) still applies: the stand-in evidence below is used only on this path.
+#   object_log_keys  JSON keys of a log message whose value names "Kind/name" of the cause object (untrusted data)
+#   symptom_series   failure counters labelled with the symptom service; they support the symptom, not the mechanism
+stats_fallback:
+  object_log_keys: [resource]
+  symptom_series:
+    - { name: http_requests_errors_total, label: service }
+
 # Upstream health: rules out "the upstream is down" (series label value must equal the upstream exactly).
 upstream_health:
   - { metric: kube_deployment_status_replicas_ready, label: deployment }

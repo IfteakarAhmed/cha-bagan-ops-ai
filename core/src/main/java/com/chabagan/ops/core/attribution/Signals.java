@@ -11,7 +11,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /** Small readers over untrusted values: JSON message keys, Envoy cluster names, series totals. */
-final class Signals {
+public final class Signals {
 
     private Signals() {
     }
@@ -84,14 +84,14 @@ final class Signals {
     }
 
     /** One series reduced to a single value over the data. */
-    record SeriesTotal(String seriesId, String name, Map<String, String> labels, double value) {
+    public record SeriesTotal(String seriesId, String name, Map<String, String> labels, double value) {
     }
 
     /**
      * Per-series totals: a window total is summed, a counter contributes its increase (a drop is a reset: the new
      * value counts from zero), a gauge its maximum. Scrape gaps (null values) are skipped, never filled in.
      */
-    static List<SeriesTotal> totals(List<MetricSample> samples) {
+    public static List<SeriesTotal> totals(List<MetricSample> samples) {
         Map<String, List<MetricSample>> bySeries = new LinkedHashMap<>();
         for (MetricSample s : samples) {
             bySeries.computeIfAbsent(s.seriesId(), k -> new ArrayList<>()).add(s);

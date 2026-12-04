@@ -8,7 +8,7 @@ Full plan and progress checklist: `PLAN.md`. Spec: `docs/statement.md` (Part II 
 - `docs/statement.md` — requirements R1–R17, scenarios A–R, Sections 8–12 (identity, lifecycle, records, API, errors), 17 (errata), 19 (architecture), 20 (agent + guardrails).
 - `fixtures/` (Part I as written), `fixtures/corrected/` (USE THIS for A–H), `fixtures/advanced/` (I–Q + variants), `fixtures/agentic/llm-faults.json` (R).
 - `docs/FIXTURE_FORMAT.md` — field meanings. `tests/acceptance/cases-part1.json`, `cases-part2.json` — expected numbers and behaviour.
-- `config/slo.yaml`, `config/agent.yaml` — all thresholds, exclusions, ladder, safety rules, autonomy, budgets.
+- `config/slo.yaml`, `config/agent.yaml` — all thresholds, exclusions, ladder (page|ticket), safety rules, autonomy, budgets. `config/impact.yaml` — R3 retry counters, replica gauges, severity rules; `config/attribution.yaml` — R2.
 
 ## Stack
 - Backend: Java 21, Spring Boot 3, Maven multi-module: `core/` (pure Java, NO framework deps) and `app/` (Spring, adapters).

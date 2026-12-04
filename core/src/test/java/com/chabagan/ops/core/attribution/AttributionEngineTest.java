@@ -216,4 +216,83 @@ class AttributionEngineTest {
         assertEquals(Attribution.DECLINED, a.status());
         assertTrue(a.reviewQuestion().contains("not a known service"), a.reviewQuestion());
     }
+
+    /** The stats are not collected at all; one failing flag at the source and one live change on one mechanism. */
+    private static Fakes statsNotCollected() {
+        Fakes f = overflow().withFallback();
+        f.samples.removeIf(s -> s.name().endsWith("_overflow"));
+        return f;
+    }
+
+    @Test
+    void uncollectedStatsAreACaveatWhenOneMechanismIsLeft() {
+        Attribution a = statsNotCollected().run();
+        assertEquals(Attribution.ATTRIBUTED, a.status(), a.summary());
+        assertEquals("pool", a.mechanism().id());
+        assertEquals("bbb", a.changeEvent().commitSha());
+        assertEquals(Set.of("pool.max", "pool.pending"),
+                a.fields().stream().map(Attribution.FieldChange::field).collect(Collectors.toSet()));
+        assertTrue(a.missingEvidence().stream().allMatch(m -> m.kind().equals("stats")), a.missingEvidence().toString());
+        assertTrue(a.missingEvidence().stream().map(Missing::what).anyMatch(w -> w.contains("pending_overflow")));
+        assertTrue(a.notes().stream().anyMatch(n -> n.contains("inferred")));
+        assertTrue(a.ruledOut().stream().anyMatch(r -> r.candidate().equals("h2")
+                && r.reason().startsWith("same failure mode, not supported")), a.ruledOut().toString());
+    }
+
+    @Test
+    void fallbackStandsInForMissingLogAndMetricOnlyWhenTheGateWouldFail() {
+        Fakes f = statsNotCollected();
+        f.samples.clear();
+        f.logs.clear();
+        f.metric("M9", "errors_total", 500, "service", "front");
+        f.log("L9", null, "ctl", "info", "{\"resource\":\"Rule/store-db\"}");
+        f.log("L8", null, "ctl", "info", "{\"resource\":\"Rule/other\"}");
+        Attribution a = f.run();
+        assertEquals(Attribution.ATTRIBUTED, a.status(), a.summary());
+        assertEquals(List.of("M9"), a.evidence().metrics().stream().map(Attribution.EvidenceRef::id).toList());
+        assertEquals(List.of("L9"), a.evidence().logs().stream().map(Attribution.EvidenceRef::id).toList());
+        assertFalse(a.evidence().spans().isEmpty());
+    }
+
+    @Test
+    void fallbackStillNeedsAMetricLogAndSpan() {
+        Fakes f = statsNotCollected();
+        f.samples.clear();
+        f.logs.clear();
+        Attribution a = f.run();
+        assertEquals(Attribution.DECLINED, a.status());
+        assertTrue(a.missingEvidence().stream().map(Missing::kind).collect(Collectors.toSet()).containsAll(Set.of("metric", "log")));
+    }
+
+    @Test
+    void aStatCollectedAtZeroIsNotMissingAndTheFallbackDoesNotApply() {
+        Fakes f = overflow().withFallback();
+        f.samples.removeIf(s -> s.name().endsWith("_overflow"));
+        f.metric("M1", "pending_overflow", 0, "cluster", CLUSTER);
+        Attribution a = f.run();
+        assertEquals(Attribution.DECLINED, a.status(), a.summary());
+    }
+
+    @Test
+    void fallbackDoesNotChooseBetweenTwoMechanismsWithLiveChanges() {
+        Fakes f = statsNotCollected();
+        f.revision("R-h2", "Rule", "store-db", "pool.h2", "10", "1", "bbb", NOW.minus(Duration.ofMinutes(20)),
+                NOW.minus(Duration.ofMinutes(15)));
+        Attribution a = f.run();
+        assertEquals(Attribution.DECLINED, a.status(), a.summary());
+        assertTrue(a.missingEvidence().stream().anyMatch(m -> m.kind().equals("stats")));
+    }
+
+    @Test
+    void fallbackNeedsTheFlagAtTheSourceReporter() {
+        Fakes f = statsNotCollected();
+        f.samples.clear();
+        f.logs.clear();
+        f.spans.removeIf(s -> s.spanKind().equals("CLIENT"));
+        f.span("S4", "t1", "srv", "root", "store-db", "SERVER", "ERROR", "http.response.status_code", 503,
+                "response_flags", "UO");
+        f.metric("M9", "errors_total", 500, "service", "front");
+        Attribution a = f.run();
+        assertEquals(Attribution.DECLINED, a.status(), a.summary());
+    }
 }

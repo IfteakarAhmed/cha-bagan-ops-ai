@@ -7,6 +7,9 @@ import java.util.List;
  * A generated attribution (processing state, not a decision: a human confirms, corrects or declines it). Every id
  * in it is the id of a stored record; every name and value comes from the data.
  *
+ * <p>{@code failingServices} are the services where the failures were observed (the upstream named by the failing
+ * calls, the pod's service, the canary's upstream): the blast radius starts from them, also when the cause is declined.
+ *
  * <p>{@code status} is {@link #ATTRIBUTED} with a cause, or {@link #DECLINED} with the missing evidence and one review
  * question. {@code causeKind} is null when declined.
  */
@@ -32,7 +35,8 @@ public record Attribution(
         List<ModeCount> classification,
         Instant decisionTime,
         Instant lookbackFrom,
-        List<String> notes) {
+        List<String> notes,
+        List<String> failingServices) {
 
     public static final String ATTRIBUTED = "ATTRIBUTED";
     public static final String DECLINED = "DECLINED";
@@ -74,13 +78,22 @@ public record Attribution(
     }
 
     /** One piece of evidence: the stored record id and what it shows. */
-    public record EvidenceRef(String id, String what) {
+    public record EvidenceRef(String id, String what, boolean standIn) {
+
+        public EvidenceRef(String id, String what) {
+            this(id, what, false);
+        }
     }
 
     public record Evidence(List<EvidenceRef> metrics, List<EvidenceRef> logs, List<EvidenceRef> spans) {
 
         public static Evidence empty() {
             return new Evidence(List.of(), List.of(), List.of());
+        }
+
+        /** True when any item is a stand-in: weaker evidence accepted only on the stats-fallback path. */
+        public boolean hasStandIn() {
+            return java.util.stream.Stream.of(metrics, logs, spans).flatMap(List::stream).anyMatch(EvidenceRef::standIn);
         }
 
         public List<String> ids() {

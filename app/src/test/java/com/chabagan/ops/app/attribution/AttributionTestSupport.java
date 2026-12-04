@@ -19,50 +19,50 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 
 /** Shared helpers for the R2 tests: replay, compute, read fixtures and the case file. No ids or letters are fixed. */
-final class AttributionTestSupport {
+public final class AttributionTestSupport {
 
-    static final ObjectMapper MAPPER = new ObjectMapper();
+    public static final ObjectMapper MAPPER = new ObjectMapper();
 
     private AttributionTestSupport() {
     }
 
-    static void clean(JdbcTemplate jdbc) {
+    public static void clean(JdbcTemplate jdbc) {
         jdbc.update("DELETE FROM datasets");
         jdbc.execute("TRUNCATE corrections, incidents, events");
     }
 
-    static JsonNode json(MvcResult r) throws Exception {
+    public static JsonNode json(MvcResult r) throws Exception {
         return MAPPER.readTree(r.getResponse().getContentAsString());
     }
 
-    static String replay(MockMvc mvc, String file) throws Exception {
+    public static String replay(MockMvc mvc, String file) throws Exception {
         MvcResult r = mvc.perform(post("/scenarios/replay").param("file", file)).andReturn();
         assertThat(r.getResponse().getStatus()).as(r.getResponse().getContentAsString()).isEqualTo(200);
         return json(r).get("dataset_id").asText();
     }
 
-    static JsonNode attribute(MockMvc mvc, String datasetId) throws Exception {
+    public static JsonNode attribute(MockMvc mvc, String datasetId) throws Exception {
         MvcResult r = mvc.perform(get("/scenarios/" + datasetId + "/attribution").header("X-Actor", "test-runner")
                 .header("X-Role", "platform")).andReturn();
         assertThat(r.getResponse().getStatus()).as(r.getResponse().getContentAsString()).isEqualTo(200);
         return json(r);
     }
 
-    static MvcResult review(MockMvc mvc, String incidentId, Object body) throws Exception {
+    public static MvcResult review(MockMvc mvc, String incidentId, Object body) throws Exception {
         return mvc.perform(post("/incidents/" + incidentId + "/attribution").contentType(MediaType.APPLICATION_JSON)
                 .content(MAPPER.writeValueAsString(body))).andReturn();
     }
 
-    static JsonNode cases() throws Exception {
+    public static JsonNode cases() throws Exception {
         return MAPPER.readTree(Files.readString(PathResolver.resolve("tests/acceptance/cases-part1.json")));
     }
 
-    static JsonNode correctedFixture(String fixture) throws Exception {
+    public static JsonNode correctedFixture(String fixture) throws Exception {
         return MAPPER.readTree(Files.readString(PathResolver.resolve("fixtures").resolve("corrected").resolve(fixture)));
     }
 
     /** Fixture files of fixtures/corrected listed by the case file. */
-    static List<String> correctedFixtures() throws Exception {
+    public static List<String> correctedFixtures() throws Exception {
         List<String> out = new ArrayList<>();
         for (JsonNode c : cases().get("cases")) {
             Path p = PathResolver.resolve("fixtures").resolve("corrected").resolve(c.get("fixture").asText());
@@ -73,11 +73,11 @@ final class AttributionTestSupport {
         return out;
     }
 
-    static Instant instant(JsonNode n) {
+    public static Instant instant(JsonNode n) {
         return n == null || n.isNull() ? null : OffsetDateTime.parse(n.asText()).toInstant();
     }
 
-    static List<String> texts(JsonNode array, String field) {
+    public static List<String> texts(JsonNode array, String field) {
         List<String> out = new ArrayList<>();
         if (array != null) {
             array.forEach(e -> out.add(e.path(field).asText()));
@@ -86,7 +86,7 @@ final class AttributionTestSupport {
     }
 
     /** Asserts every evidence id names a stored record of the dataset. */
-    static void evidenceResolves(JdbcTemplate jdbc, String datasetId, JsonNode evidence) {
+    public static void evidenceResolves(JdbcTemplate jdbc, String datasetId, JsonNode evidence) {
         for (String kind : List.of("metrics", "logs", "spans")) {
             assertThat(evidence.get(kind)).as("evidence." + kind).isNotEmpty();
         }

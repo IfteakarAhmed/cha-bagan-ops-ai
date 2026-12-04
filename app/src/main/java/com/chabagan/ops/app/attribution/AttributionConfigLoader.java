@@ -13,6 +13,8 @@ import com.chabagan.ops.core.attribution.AttributionConfig.Pod;
 import com.chabagan.ops.core.attribution.AttributionConfig.PodCondition;
 import com.chabagan.ops.core.attribution.AttributionConfig.Reporter;
 import com.chabagan.ops.core.attribution.AttributionConfig.Scope;
+import com.chabagan.ops.core.attribution.AttributionConfig.StatsFallback;
+import com.chabagan.ops.core.attribution.AttributionConfig.SymptomSeries;
 import com.chabagan.ops.core.slo.Durations;
 import java.io.IOException;
 import java.io.Reader;
@@ -105,10 +107,20 @@ final class AttributionConfigLoader {
             }
             pod = new Pod(strings(p.get("attribute_keys")), conds, dep);
         }
+        StatsFallback fallback = null;
+        if (root.get("stats_fallback") != null) {
+            Map<String, Object> f = map(root.get("stats_fallback"), "stats_fallback");
+            List<SymptomSeries> symptoms = new ArrayList<>();
+            for (Map<String, Object> m : maps(f.get("symptom_series"), "stats_fallback.symptom_series")) {
+                symptoms.add(new SymptomSeries(req(m, "name", "stats_fallback.symptom_series"),
+                        req(m, "label", "stats_fallback.symptom_series")));
+            }
+            fallback = new StatsFallback(strings(f.get("object_log_keys")), symptoms);
+        }
         return new AttributionConfig(Durations.parse(str(root.getOrDefault("lookback", "24h"))),
                 (int) num(root, "query_limit", 5_000), (int) num(root, "request_row_limit", 1_000_000), modes, hints, strings(root.get("failure_log_levels")),
                 messageKeys, strings(root.get("span_upstream_keys")), strings(root.get("failure_outcomes")), flagSeries,
-                mechanisms, health, canary, pod);
+                mechanisms, health, canary, pod, fallback);
     }
 
     @SuppressWarnings("unchecked")

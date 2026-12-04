@@ -16,12 +16,23 @@ public class IncidentRepository {
 
     /** One incident row. */
     public record Incident(String incidentId, String datasetId, String service, String status, Instant openedAt,
-            String openedBy, Instant updatedAt) {
+            String openedBy, Instant updatedAt, String severity, String severityReason, String severitySetBy,
+            String blastRadius) {
+
+        /** True when a person set the severity: the platform's computation no longer overwrites it. */
+        public boolean severityPinned() {
+            return severitySetBy != null && !PLATFORM.equals(severitySetBy);
+        }
     }
+
+    /** {@code severity_set_by} while the platform computes the severity. */
+    public static final String PLATFORM = "platform";
 
     public static final String DETECTED = "DETECTED";
 
-    private static final String COLUMNS = "incident_id, dataset_id, service, status, opened_at, opened_by, updated_at";
+    private static final String COLUMNS = "incident_id, dataset_id, service, status, opened_at, opened_by, updated_at, "
+            + "severity, severity_reason, severity_set_by, blast_radius::text AS blast_radius";
+    private static final String INSERT_COLUMNS = "incident_id, dataset_id, service, status, opened_at, opened_by, updated_at";
 
     private final JdbcTemplate jdbc;
 
@@ -49,7 +60,7 @@ public class IncidentRepository {
         Long n = jdbc.queryForObject("SELECT nextval('incident_seq')", Long.class);
         String id = String.format("INC-%04d", n);
         OffsetDateTime t = OffsetDateTime.ofInstant(at, ZoneOffset.UTC);
-        jdbc.update("INSERT INTO incidents (" + COLUMNS + ") VALUES (?, ?, ?, ?, ?, ?, ?)", id, datasetId, service,
+        jdbc.update("INSERT INTO incidents (" + INSERT_COLUMNS + ") VALUES (?, ?, ?, ?, ?, ?, ?)", id, datasetId, service,
                 DETECTED, t, actor, t);
         return find(id).orElseThrow();
     }
@@ -59,9 +70,23 @@ public class IncidentRepository {
                 OffsetDateTime.ofInstant(at, ZoneOffset.UTC), incidentId);
     }
 
+    /** Sets severity, reason and who set it, with the blast radius (JSON text) it was set from. */
+    public void setSeverity(String incidentId, String severity, String reason, String setBy, String blastRadiusJson,
+            Instant at) {
+        jdbc.update("UPDATE incidents SET severity = ?, severity_reason = ?, severity_set_by = ?, blast_radius = ?::jsonb, "
+                + "updated_at = ? WHERE incident_id = ?", severity, reason, setBy, blastRadiusJson,
+                OffsetDateTime.ofInstant(at, ZoneOffset.UTC), incidentId);
+    }
+
+    /** Refreshes the blast radius only (a person's severity stays). */
+    public void setBlastRadius(String incidentId, String blastRadiusJson) {
+        jdbc.update("UPDATE incidents SET blast_radius = ?::jsonb WHERE incident_id = ?", blastRadiusJson, incidentId);
+    }
+
     private Incident row(java.sql.ResultSet rs, int n) throws java.sql.SQLException {
         return new Incident(rs.getString("incident_id"), rs.getString("dataset_id"), rs.getString("service"),
                 rs.getString("status"), Rows.instant(rs, "opened_at"), rs.getString("opened_by"),
-                Rows.instant(rs, "updated_at"));
+                Rows.instant(rs, "updated_at"), rs.getString("severity"), rs.getString("severity_reason"),
+                rs.getString("severity_set_by"), rs.getString("blast_radius"));
     }
 }

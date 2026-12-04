@@ -12,6 +12,8 @@ import com.chabagan.ops.core.attribution.AttributionConfig.Pod;
 import com.chabagan.ops.core.attribution.AttributionConfig.PodCondition;
 import com.chabagan.ops.core.attribution.AttributionConfig.Reporter;
 import com.chabagan.ops.core.attribution.AttributionConfig.Scope;
+import com.chabagan.ops.core.attribution.AttributionConfig.StatsFallback;
+import com.chabagan.ops.core.attribution.AttributionConfig.SymptomSeries;
 import com.chabagan.ops.core.observe.ChangeEvent;
 import com.chabagan.ops.core.observe.ChangeEventSource;
 import com.chabagan.ops.core.observe.ConfigRevision;
@@ -47,7 +49,19 @@ final class Fakes implements MetricsQuery, LogQuery, TraceQuery, ChangeEventSour
     final Map<String, Object> facts = new LinkedHashMap<>();
     final Map<String, String> appliesTo = new LinkedHashMap<>();
 
+    boolean fallback;
+
+    /** Turns the stats fallback on: object-naming logs read from "resource", failures counted by "errors_total". */
+    Fakes withFallback() {
+        this.fallback = true;
+        return this;
+    }
+
     static AttributionConfig config() {
+        return config(false);
+    }
+
+    static AttributionConfig config(boolean fallback) {
         return new AttributionConfig(Duration.ofHours(24), 100_000, 1_000_000,
                 List.of(rule("UO", Reporter.ANY, "5xx", "overflow", false),
                         rule("UH", Reporter.ANY, "5xx", "no_healthy", false),
@@ -75,7 +89,9 @@ final class Fakes implements MetricsQuery, LogQuery, TraceQuery, ChangeEventSour
                 List.of(new HealthSignal("ready", "deployment")),
                 new Canary(0.9, 1, "canaries", Map.of("subset", "canary"), List.of("errors_total"), List.of("subsets.*")),
                 new Pod(List.of("k8s.pod.name"), List.of(new PodCondition("pod_ready", "pod", "eq", 0)),
-                        new Deployment("deployment", "ready", "desired")));
+                        new Deployment("deployment", "ready", "desired")),
+                fallback ? new StatsFallback(List.of("resource"), List.of(new SymptomSeries("errors_total", "service")))
+                        : null);
     }
 
     static FailureModeRule rule(String flag, Reporter r, String status, String mode, boolean amplifier) {
@@ -88,7 +104,7 @@ final class Fakes implements MetricsQuery, LogQuery, TraceQuery, ChangeEventSour
     }
 
     Attribution run() {
-        return new AttributionEngine(config(), this, this, this, this).attribute(context(), appliesTo);
+        return new AttributionEngine(config(fallback), this, this, this, this).attribute(context(), appliesTo);
     }
 
     Fakes service(String id, boolean edge) {

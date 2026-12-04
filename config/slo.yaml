@@ -51,8 +51,10 @@ exclusions:                   # R1: show what each rule removed, and the indicat
 burn_rate_ladder:             # Section 5, R1 (fixed tiers). Long and short windows must both burn.
   - { tier: 1, long: 1h,  short: 5m,  factor: 14.4, action: page }
   - { tier: 2, long: 6h,  short: 30m, factor: 6,    action: page }
-  - { tier: 3, long: 1d,  short: 2h,  factor: 3,    action: page }   # Part I treats all four as paging
-  - { tier: 4, long: 3d,  short: 6h,  factor: 1,    action: page }
+  - { tier: 3, long: 1d,  short: 2h,  factor: 3,    action: ticket } # Section 17 #11: tiers 3-4 usually ticket (Part I paged all four)
+  - { tier: 4, long: 3d,  short: 6h,  factor: 1,    action: ticket }
+# action: page | ticket. A fired page tier makes the incident SEV-1; if only ticket tiers fire the severity policy
+# (config/impact.yaml: sev1_actions) leaves it below SEV-1. Every fired tier is recorded with its action either way.
 
 safety:
   human_change_hold_minutes: 30

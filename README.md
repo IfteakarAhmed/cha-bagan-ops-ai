@@ -68,3 +68,6 @@ _Placeholder — `POST /admin/reset` arrives in P5._
 
 ## AI approach, external dependencies, attribution, known limitations
 _Placeholders — filled in P10–P18._
+
+**Known limitation (R3):** severity is not recomputed after a human correction of the attribution or after `PUT /slo`; it is
+computed when the attribution is recorded, and recomputed on demand as `computed_severity`. See [docs/IMPACT.md](docs/IMPACT.md).

@@ -22,7 +22,17 @@ public record AttributionConfig(
         List<Mechanism> mechanisms,
         List<HealthSignal> upstreamHealth,
         Canary canary,
-        Pod pod) {
+        Pod pod,
+        StatsFallback statsFallback) {
+
+    /** Without a stats fallback: a mechanism is chosen only from a collected distinguishing metric. */
+    public AttributionConfig(Duration lookback, int queryLimit, int requestRowLimit, List<FailureModeRule> failureModes,
+            List<MessageHint> logMessageHints, List<String> failureLogLevels, MessageKeys logMessageKeys,
+            List<String> spanUpstreamKeys, List<String> failureOutcomes, List<FlagSeries> flagSeries,
+            List<Mechanism> mechanisms, List<HealthSignal> upstreamHealth, Canary canary, Pod pod) {
+        this(lookback, queryLimit, requestRowLimit, failureModes, logMessageHints, failureLogLevels, logMessageKeys,
+                spanUpstreamKeys, failureOutcomes, flagSeries, mechanisms, upstreamHealth, canary, pod, null);
+    }
 
     /** Reporter side a flag rule applies to. */
     public enum Reporter {
@@ -112,6 +122,22 @@ public record AttributionConfig(
                 case "lt" -> v < value;
                 default -> throw new IllegalArgumentException("pod condition 'when' must be eq, gt or lt: " + when);
             };
+        }
+    }
+
+    /** A counter of the user-visible failures: {@code name{label=<symptom service>}} supports the symptom, not a mechanism. */
+    public record SymptomSeries(String name, String label) {
+    }
+
+    /**
+     * What may stand in when the mesh stats that tell the mechanisms of one failure mode apart are not collected.
+     * {@code objectKeys} are JSON log-message keys whose value names a control-plane object ("Kind/name");
+     * {@code symptomSeries} are failure counters labelled with the symptom service.
+     */
+    public record StatsFallback(List<String> objectKeys, List<SymptomSeries> symptomSeries) {
+        public StatsFallback {
+            objectKeys = objectKeys == null ? List.of() : List.copyOf(objectKeys);
+            symptomSeries = symptomSeries == null ? List.of() : List.copyOf(symptomSeries);
         }
     }
 

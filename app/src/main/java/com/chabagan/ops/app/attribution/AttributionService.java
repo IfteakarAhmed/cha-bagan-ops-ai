@@ -1,6 +1,8 @@
 package com.chabagan.ops.app.attribution;
 
 import com.chabagan.ops.app.api.ApiException;
+import com.chabagan.ops.app.impact.ImpactService;
+import com.chabagan.ops.app.impact.IncidentSeverityService;
 import com.chabagan.ops.app.ingest.directory.DirectoryService;
 import com.chabagan.ops.app.store.Actor;
 import com.chabagan.ops.app.store.DatasetInfo;
@@ -11,6 +13,7 @@ import com.chabagan.ops.app.store.IncidentRepository;
 import com.chabagan.ops.app.store.IncidentRepository.Incident;
 import com.chabagan.ops.core.attribution.Attribution;
 import com.chabagan.ops.core.attribution.AttributionEngine;
+import com.chabagan.ops.core.impact.Impact;
 import com.chabagan.ops.core.observe.ChangeEventSource;
 import com.chabagan.ops.core.observe.Clock;
 import com.chabagan.ops.core.observe.ConfigRevision;
@@ -56,7 +59,8 @@ public class AttributionService {
 
     /** What GET returns. {@code review} is the latest human decision on the incident, if any. */
     public record View(String incidentId, String datasetId, String scenario, String incidentStatus,
-            Attribution attribution, Map<String, Object> historyEvent, Map<String, Object> review) {
+            Attribution attribution, Map<String, Object> historyEvent, Map<String, Object> review, Impact impact,
+            Map<String, Object> severity) {
     }
 
     private final AttributionConfigService config;
@@ -73,11 +77,15 @@ public class AttributionService {
     private final ObjectMapper mapper;
     private final JdbcTemplate jdbc;
     private final TransactionTemplate tx;
+    private final ImpactService impacts;
+    private final IncidentSeverityService severities;
 
     public AttributionService(AttributionConfigService config, DirectoryService directory, MetricsQuery metrics,
             LogQuery logs, TraceQuery traces, ChangeEventSource changes, DatasetRepository datasets,
             IncidentRepository incidents, EvidenceLookup evidence, EventLog events, Clock clock, ObjectMapper mapper,
-            JdbcTemplate jdbc, PlatformTransactionManager tm) {
+            JdbcTemplate jdbc, PlatformTransactionManager tm, ImpactService impacts, IncidentSeverityService severities) {
+        this.impacts = impacts;
+        this.severities = severities;
         this.config = config;
         this.directory = directory;
         this.metrics = metrics;
@@ -111,12 +119,13 @@ public class AttributionService {
                 a.ruledOut(), List.of(), a.correlatedChanges(), missing,
                 "Evidence ids " + unresolved + " do not resolve to stored records; which records support the claim?",
                 "declined: unresolved evidence ids " + unresolved, a.classification(), a.decisionTime(), a.lookbackFrom(),
-                a.notes());
+                a.notes(), a.failingServices());
     }
 
     /** Computes, opens the incident if needed, and records the result when it differs from the last one recorded. */
     public View attribute(DatasetInfo d, Actor who) {
         Attribution a = compute(d);
+        Impact impact = impacts.assess(d, a, who);
         String service = a.symptomService() != null ? a.symptomService() : "(unknown)";
         String datasetId = d.context().datasetId();
         Instant at = clock.now();
@@ -154,9 +163,16 @@ public class AttributionService {
                 ref.put("event_id", e.id());
                 ref.put("type", e.type());
             }
+            severities.applyComputed(incidents.find(inc.incidentId()).orElseThrow(), impact, at);
             Incident fresh = incidents.find(inc.incidentId()).orElseThrow();
+            Map<String, Object> sev = new LinkedHashMap<>();
+            sev.put("severity", fresh.severity());
+            sev.put("severity_reason", fresh.severityReason());
+            sev.put("severity_set_by", fresh.severitySetBy());
+            sev.put("computed_severity", impact.severity().level());
+            sev.put("computed_reason", impact.severity().reason());
             return new View(fresh.incidentId(), datasetId, d.context().scenario(), fresh.status(), a, ref,
-                    latestReview(stream).orElse(null));
+                    latestReview(stream).orElse(null), impact, sev);
         });
     }
 

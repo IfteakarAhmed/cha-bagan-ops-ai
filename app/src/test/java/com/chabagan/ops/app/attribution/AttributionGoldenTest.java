@@ -254,4 +254,105 @@ class AttributionGoldenTest {
             assertThat(a.get("review_question").asText()).isNotBlank();
         }
     }
+
+    /**
+     * The same change seen in other scenarios (the case file names the change once, for the scenario that introduces
+     * it) is attributed the same way. When the mechanism's distinguishing metric is not in that fixture's series the
+     * attribution still stands and lists the missing stat as a caveat; when it is, there is no caveat.
+     */
+    @Test
+    void sameChangeInOtherScenariosIsAttributedWithMissingStatsAsCaveat() throws Exception {
+        JsonNode base = attributionCases().get(0);
+        JsonNode exp = base.get("attribution");
+        JsonNode baseView = attribute(mvc, replay(mvc, "corrected/" + base.get("fixture").asText())).get("attribution");
+        String distinguishing = baseView.get("mechanism").get("distinguishing_metric").get("name").asText();
+        int seen = 0;
+        int withCaveat = 0;
+        for (String fixture : correctedFixtures()) {
+            if (fixture.equals(base.get("fixture").asText())) {
+                continue;
+            }
+            JsonNode f = correctedFixture(fixture);
+            JsonNode same = null;
+            for (JsonNode r : f.path("config_revisions")) {
+                if (exp.get("object").asText().equals(r.get("object_kind").asText() + "/" + r.get("object_name").asText())
+                        && exp.get("field").asText().equals(r.get("field").asText())
+                        && exp.get("previous_value").asText().equals(r.get("previous_value").asText())
+                        && exp.get("current_value").asText().equals(r.get("current_value").asText())) {
+                    same = r;
+                }
+            }
+            if (same == null) {
+                continue;
+            }
+            seen++;
+            String ds = replay(mvc, "corrected/" + fixture);
+            JsonNode view = attribute(mvc, ds);
+            JsonNode a = view.get("attribution");
+            String sha = same.get("commit_sha").asText();
+            assertThat(a.get("status").asText()).as(fixture + ": " + a.path("summary").asText()).isEqualTo("ATTRIBUTED");
+            assertThat(a.get("cause_kind").asText()).isEqualTo("CONFIG_CHANGE");
+            assertThat(a.get("failure_mode").asText()).isEqualTo(baseView.get("failure_mode").asText());
+            assertThat(a.get("mechanism").get("id").asText()).isEqualTo(baseView.get("mechanism").get("id").asText());
+            assertThat(a.get("object").get("kind").asText() + "/" + a.get("object").get("name").asText())
+                    .isEqualTo(exp.get("object").asText());
+            assertThat(a.get("object").get("scoped_by").asText()).startsWith("data:");
+            assertThat(a.get("change_event").get("commit_sha").asText()).isEqualTo(sha);
+
+            Set<String> commitFields = new HashSet<>();
+            for (JsonNode r : f.get("config_revisions")) {
+                if (sha.equals(r.get("commit_sha").asText()) && same.get("object_name").asText().equals(r.get("object_name").asText())) {
+                    commitFields.add(r.get("field").asText());
+                }
+            }
+            assertThat(commitFields).hasSizeGreaterThan(1);
+            assertThat(new HashSet<>(texts(a.get("fields"), "field"))).isEqualTo(commitFields);
+            for (JsonNode r : f.get("config_revisions")) {
+                if (r.get("object_name").asText().equals(same.get("object_name").asText()) && !sha.equals(r.get("commit_sha").asText())) {
+                    assertThat(texts(a.get("ruled_out"), "record_id")).contains(r.get("id").asText());
+                }
+            }
+
+            boolean collected = false;
+            for (JsonNode m : f.get("metric_series")) {
+                collected |= distinguishing.equals(m.get("name").asText());
+            }
+            if (collected) {
+                assertThat(a.get("missing_evidence")).as(fixture).isEmpty();
+            } else {
+                withCaveat++;
+                assertThat(a.get("missing_evidence")).as(fixture).anySatisfy(m -> {
+                    assertThat(m.get("kind").asText()).isEqualTo("stats");
+                    assertThat(m.get("what").asText()).contains(distinguishing);
+                });
+                assertThat(a.get("notes").toString()).contains("inferred");
+                assertThat(a.get("ruled_out")).anySatisfy(ro -> assertThat(ro.get("reason").asText())
+                        .startsWith("same failure mode, not supported"));
+            }
+            evidenceResolves(jdbc, ds, a.get("evidence"));
+            assertThat(view.get("history_event").get("type").asText()).isEqualTo("cause_attributed");
+            assertThat(view.get("incident_status").asText()).isEqualTo("ATTRIBUTED");
+        }
+        assertThat(seen).as("scenarios carrying the same change").isGreaterThanOrEqualTo(2);
+        assertThat(withCaveat).as("scenarios without the distinguishing metric").isPositive();
+    }
+
+    /** Host ejection with no revision on the ejecting object stays declined: the fallback never applies to it. */
+    @Test
+    void ejectionWithoutAMatchingRevisionStaysDeclined() throws Exception {
+        int seen = 0;
+        for (String fixture : correctedFixtures()) {
+            JsonNode f = correctedFixture(fixture);
+            if (!f.path("context").has("remediation_attempt")) {
+                continue;
+            }
+            seen++;
+            JsonNode a = attribute(mvc, replay(mvc, "corrected/" + fixture)).get("attribution");
+            assertThat(a.get("status").asText()).as(a.path("summary").asText()).isEqualTo("DECLINED");
+            assertThat(a.get("cause_kind").isNull()).isTrue();
+            assertThat(texts(a.get("missing_evidence"), "kind")).contains("revision");
+            assertThat(a.get("review_question").asText()).isNotBlank();
+        }
+        assertThat(seen).isPositive();
+    }
 }
