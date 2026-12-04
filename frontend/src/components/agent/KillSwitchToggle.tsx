@@ -5,12 +5,12 @@ import { useToast } from '../ui/Toast'
 import { useAgent } from './AgentContext'
 
 /** Turns the global kill switch on (two clicks, because it stops every agent) or off (one click). */
-export function KillSwitchToggle({ on, className = '' }: { on: boolean; className?: string }) {
+export function KillSwitchToggle({ on, locked = null, className = '' }: { on: boolean; locked?: string | null; className?: string }) {
   const toast = useToast()
   const agent = useAgent()
   const [busy, setBusy] = useState(false)
   const [confirm, setConfirm] = useState(false)
-  const blocked = roleBlock(getRole(), 'agent_control')
+  const blocked = roleBlock(getRole(), 'kill_switch') ?? locked
 
   async function set(enabled: boolean) {
     setBusy(true)

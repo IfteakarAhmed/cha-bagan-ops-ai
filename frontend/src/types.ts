@@ -449,8 +449,6 @@ export interface Incident {
   opened_by: string | null
   updated_at: string
   closed_at: string | null
-  /** Per-incident autonomy level, when the backend reports it (agent branch). */
-  autonomy_level?: string | null
 }
 
 export interface LadderConsidered {
@@ -630,55 +628,130 @@ export interface CommandResponse {
   [key: string]: unknown
 }
 
-// ---- agent (ASSUMED CONTRACT) ----
-// The agent endpoints are not on main yet: GET /agent/status, POST /incidents/{id}/agent/run, PUT /incidents/{id}/autonomy
-// and POST /agent/kill-switch all return 404 today (checked with curl). These shapes follow docs/statement.md section 20 and
-// docs/PROMPTS-1.md (C1: status shows adapter, breaker state, last error). Everything is optional and parsed defensively in
-// lib/agent.ts, so a differently named field degrades to "not reported" instead of breaking the page. Re-check with curl when
-// the agent branch lands.
+// ---- agent (docs/API-CONTRACT.md sections C2 and C3, checked against the running backend) ----
 export type AutonomyLevel = 'L0' | 'L1' | 'L2' | 'L3'
-export interface AgentStatus {
-  /** rules | llm | fault */
-  adapter?: string | null
-  /** Honest human-readable label, e.g. "Rules engine, no language model". Preferred when present. */
-  label?: string | null
-  model?: string | null
-  /** closed | open | half_open: the circuit breaker in front of the model */
-  breaker?: string | null
-  last_error?: string | null
-  kill_switch?: boolean
-  autonomy_default?: string | null
+export interface CircuitBreakerState {
+  state: 'closed' | 'open' | 'half_open' | string
+  consecutive_failures?: number
+  last_failure?: string | null
+  retry_in_seconds?: number | null
 }
+/** GET /agent/status. `rules` is deterministic and is never a language model. */
+export interface AgentStatus {
+  ready?: boolean
+  adapter: {
+    /** What the config asks for: rules | llm | fault */
+    configured: string
+    /** What actually answers right now (differs from configured during a fallback). */
+    in_use: string
+    is_language_model: boolean
+    fallback_active: boolean
+    fallback_reason: string | null
+    description?: string
+    /** Present only when configured is llm. */
+    model?: string
+    circuit_breaker?: CircuitBreakerState
+    advisory_tasks?: string[]
+  }
+  autonomy: {
+    default: string
+    kill_switch: boolean
+    /** operator (set through the API) | config (set in config/agent.yaml, the API cannot clear it) | null */
+    kill_switch_source: 'operator' | 'config' | null
+    effective_default: string
+  }
+  budgets?: Record<string, number>
+  guardrails?: string[]
+}
+export interface GuardrailDecision {
+  layer: string
+  outcome: string
+  reason?: string | null
+  detail?: unknown
+}
+/** One entry of `steps[]` in the run response (same payload as the `agent_step` event). */
 export interface AgentStep {
-  index?: number
+  step?: number
+  /** observe | explain | advisory | plan | act ... */
+  kind?: string | null
   tool?: string | null
-  /** Reasoning summary for the step (never raw chain of thought). */
-  reasoning_summary?: string | null
+  tool_call?: boolean
+  adapter?: string | null
+  used?: boolean | string | null
+  rejected_by?: string | null
+  input_digest?: string | null
   summary?: string | null
-  /** ok | rejected | held | refused ... */
-  outcome?: string | null
-  guardrail?: string | null
+  guardrails?: GuardrailDecision[]
   duration_ms?: number | null
   tokens?: number | null
-  result?: unknown
 }
+export interface AgentFlag {
+  source?: string
+  pattern?: string
+  excerpt?: string
+  followed?: boolean
+}
+export type AgentOutcome =
+  | 'acted'
+  | 'proposed'
+  | 'held_for_human'
+  | 'refused_and_escalated'
+  | 'escalated'
+  | 'observe_only'
+  | 'observe_only_kill_switch'
+  | 'blocked'
+  | 'plan_failed'
+  | 'stopped_budget'
+  | 'needs_review_model_disagreement'
+  | string
+/** POST /incidents/{id}/agent/run */
 export interface AgentRunResult {
   incident_id: string
-  status?: string
+  status: string
+  outcome: AgentOutcome
+  /** Plain text written for the UI. */
   what_i_did: string
-  steps?: AgentStep[]
-  plan_id?: string | null
-  stopped_by?: string | null
-  autonomy_level?: string | null
-  [key: string]: unknown
+  adapter: { configured: string; in_use: string; fallback_active: boolean; fallback_reason: string | null; is_language_model: boolean }
+  autonomy: { level: string; kill_switch: boolean }
+  plan_id: string | null
+  verdict: string | null
+  flags: AgentFlag[]
+  steps: AgentStep[]
 }
+/** PUT /incidents/{id}/autonomy  body {level, reason} */
 export interface AutonomyResponse {
   incident_id: string
-  autonomy_level: string
-  previous?: string | null
-  [key: string]: unknown
+  autonomy: string
+  before: string
+  kill_switch: boolean
+  note: string | null
 }
+/** POST /agent/kill-switch  body {on, reason} */
 export interface KillSwitchResponse {
   kill_switch: boolean
-  [key: string]: unknown
+  before: boolean
+  event_id: number
+  recorded_by: string
+}
+/** Payload of an `ai_assessment` event (C3). Advisory only: decision_authority is always "rules". */
+export interface AiAssessment {
+  task: 'intent_assessment' | 'failure_mode_reading' | 'operator_narrative' | string
+  advisory?: boolean
+  decision_authority?: string
+  status: 'accepted' | 'rejected' | 'unavailable' | 'not_applicable' | string
+  model?: string | null
+  adapter?: string | null
+  input_digest?: string
+  tokens?: number | null
+  latency_ms?: number | null
+  /** Parsed model reply, only when accepted. Shape depends on task. */
+  output?: Record<string, unknown> | null
+  rules_reading?: Record<string, unknown> | null
+  comparison?: 'agree' | 'disagree' | 'undecided' | 'not_compared' | string
+  model_reading?: string | null
+  rules_reading_value?: string | null
+  manual_review?: boolean
+  rejected_by?: string | null
+  reason?: string | null
+  note?: string | null
 }

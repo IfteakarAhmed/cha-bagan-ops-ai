@@ -94,7 +94,7 @@ export function IncidentDetail({ id }: { id: string }) {
 
       <ErrorNote error={inc.error ?? timeline.error} />
 
-      <AgentPanel incident={i} onUpdated={refreshAll} />
+      <AgentPanel incident={i} events={events} onUpdated={refreshAll} />
 
       <PlanPanel incident={i} onUpdated={refreshAll} />
 

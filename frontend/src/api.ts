@@ -178,11 +178,10 @@ export const api = {
   reopen: (id: string, payload: ReasonPayload) =>
     call<CommandResponse>('POST', `/incidents/${enc(id)}/reopen`, { body: payload }),
 
-  // Agent (assumed contract, see types.ts: these 404 on the backend until the agent branch lands)
+  // Agent (docs/API-CONTRACT.md C2)
   agentStatus: () => call<AgentStatus>('GET', '/agent/status'),
   agentRun: (id: string) => call<AgentRunResult>('POST', `/incidents/${enc(id)}/agent/run`, { body: {} }),
   setAutonomy: (id: string, level: string, reason: string) =>
     call<AutonomyResponse>('PUT', `/incidents/${enc(id)}/autonomy`, { body: { level, reason } }),
-  setKillSwitch: (enabled: boolean, reason: string) =>
-    call<KillSwitchResponse>('POST', '/agent/kill-switch', { body: { enabled, reason } }),
+  setKillSwitch: (on: boolean, reason: string) => call<KillSwitchResponse>('POST', '/agent/kill-switch', { body: { on, reason } }),
 }

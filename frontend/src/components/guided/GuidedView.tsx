@@ -60,7 +60,7 @@ export function GuidedView({ incident: i, events, onUpdated }: Props) {
       <Stepper index={index} allDone={allDone} warn={concern || i.status === 'ESCALATED' || i.status === 'NEEDS_REVIEW'} />
       <StepCard incident={i} events={events} onUpdated={onUpdated} />
       <Details title="the agent, autonomy level and kill switch" open={agentOpen}>
-        <AgentPanel incident={i} onUpdated={onUpdated} />
+        <AgentPanel incident={i} events={events} onUpdated={onUpdated} />
       </Details>
 
       <Details title="cause and evidence">
