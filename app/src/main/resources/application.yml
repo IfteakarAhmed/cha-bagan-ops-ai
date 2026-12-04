@@ -17,6 +17,8 @@ server:
   port: ${SERVER_PORT:8001}
 
 ops:
+  cors:
+    allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:5173,http://127.0.0.1:5173,http://localhost:5174}   # operator console origins
   fixtures:
     dir: ${FIXTURES_DIR:fixtures}                      # replay root; a relative path is also looked up in parent folders
   directory:
