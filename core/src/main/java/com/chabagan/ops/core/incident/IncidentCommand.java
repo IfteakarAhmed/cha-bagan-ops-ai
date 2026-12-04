@@ -21,6 +21,9 @@ public interface IncidentCommand {
 
     Map<String, Object> execute(String incidentId, Map<String, Object> body, Caller caller);
 
+    /** Take back an executed action: queued like an execution, restores the recorded prior values. */
+    Map<String, Object> undo(String incidentId, String actionId, Map<String, Object> body, Caller caller);
+
     Map<String, Object> verify(String incidentId, Map<String, Object> body, Caller caller);
 
     Map<String, Object> close(String incidentId, Map<String, Object> body, Caller caller);

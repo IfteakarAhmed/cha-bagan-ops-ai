@@ -82,6 +82,12 @@ final class LifecycleSupport {
         return json(r);
     }
 
+    /** 202: the action was accepted and queued for the worker; nothing was applied yet. */
+    static JsonNode accepted(MvcResult r) throws Exception {
+        assertThat(r.getResponse().getStatus()).as(r.getResponse().getContentAsString()).isEqualTo(202);
+        return json(r);
+    }
+
     /** Asserts the Section 12 error body and the catalogue code and status. */
     static JsonNode error(MvcResult r, int status, String code) throws Exception {
         assertThat(r.getResponse().getStatus()).as(r.getResponse().getContentAsString()).isEqualTo(status);

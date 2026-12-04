@@ -163,6 +163,7 @@ public class IncidentQueryService {
                 });
                 m.put("approval", "none required");
                 m.put("executed", false);
+                m.put("status", "NOT_REQUESTED");
                 for (EventLog.Stored x : stream) {
                     if (!planId.equals(x.payload().path("plan_id").asText())) {
                         continue;
@@ -171,8 +172,23 @@ public class IncidentQueryService {
                             && (x.payload().path("action_id").isNull() || id.equals(x.payload().path("action_id").asText()))) {
                         m.put("approval", x.payload().path("decision").asText() + "d by " + x.actor());
                     }
-                    if (EventTypes.ACTION_EXECUTED.equals(x.type()) && id.equals(x.payload().path("action_id").asText())) {
-                        m.put("executed", true);
+                    if (!id.equals(x.payload().path("action_id").asText())) {
+                        continue;
+                    }
+                    switch (x.type()) {
+                        case EventTypes.ACTION_REQUESTED -> m.put("status", "QUEUED");
+                        case EventTypes.ACTION_EXECUTED -> {
+                            m.put("executed", true);
+                            m.put("status", "EXECUTED");
+                            m.put("outcome", mapper.convertValue(x.payload().get("outcome"), Object.class));
+                        }
+                        case EventTypes.ACTION_FAILED -> {
+                            if (!"undo".equals(x.payload().path("operation").asText())) {
+                                m.put("status", "FAILED");
+                            }
+                        }
+                        case EventTypes.ACTION_UNDONE -> m.put("status", "UNDONE");
+                        default -> { }
                     }
                 }
                 if (Boolean.TRUE.equals(m.get("requires_approval")) && "none required".equals(m.get("approval"))) {

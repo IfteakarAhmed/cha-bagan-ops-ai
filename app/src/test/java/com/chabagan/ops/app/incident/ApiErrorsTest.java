@@ -32,6 +32,8 @@ class ApiErrorsTest {
     MockMvc mvc;
     @Autowired
     JdbcTemplate jdbc;
+    @Autowired
+    com.chabagan.ops.app.worker.ActionExecutor worker;
 
     @BeforeEach
     @AfterEach
@@ -74,8 +76,10 @@ class ApiErrorsTest {
         Map<String, Object> wrong = run("P-1", "A-1", "k-1");
         wrong.put("target", "another/object");
         error(post(mvc, base + "/actions", wrong, SRE), 422, "INVALID_INPUT");                              // differs from plan
-        ok(post(mvc, base + "/actions", run("P-1", "A-1", "k-1"), SRE));
-        error(post(mvc, base + "/actions", run("P-1", "A-2", "k-1"), SRE), 422, "INVALID_INPUT");           // key reused elsewhere
+        accepted(post(mvc, base + "/actions", run("P-1", "A-1", "k-1"), SRE));
+        JsonNode conflict = error(post(mvc, base + "/actions", run("P-1", "A-2", "k-1"), SRE), 422, "INVALID_INPUT");  // key reused elsewhere
+        assertThat(conflict.get("detail").get("kind").asText()).isEqualTo("idempotency_key_conflict");
+        assertThat(conflict.get("detail").get("used_for").get("action_id").asText()).isEqualTo("A-1");
         Map<String, Object> twice = plan("P-2", action("A-5", false), action("A-5", false));
         error(post(mvc, base + "/plans", twice, SRE), 400, "INVALID_INPUT");
     }
@@ -137,11 +141,12 @@ class ApiErrorsTest {
         // 3 idempotency beats 4 authorisation and 5 state: a replay is answered even by a caller who may no longer act
         String base = "/incidents/" + id;
         ok(post(mvc, base + "/plans", plan("P-1", action("A-1", false)), SRE));
-        JsonNode first = ok(post(mvc, base + "/actions", run("P-1", "A-1", "k-1"), AGENT));
+        accepted(post(mvc, base + "/actions", run("P-1", "A-1", "k-1"), AGENT));
+        worker.drain();
         assertThat(status(mvc, id)).isEqualTo("VERIFYING");
         JsonNode replay = ok(post(mvc, base + "/actions", run("P-1", "A-1", "k-1"), "Service owner"));
         assertThat(replay.get("replayed").asBoolean()).isTrue();
-        assertThat(replay.get("outcome")).isEqualTo(first.get("outcome"));
+        assertThat(replay.get("outcome").get("result").asText()).isEqualTo("applied");
         // 4 approval beats 5 state: an unapproved action on a plan awaiting approval is APPROVAL_MISSING, not INVALID_TRANSITION
         ok(post(mvc, base + "/verification", Map.of("recovered", false, "reason", "no"), SRE));
         ok(post(mvc, base + "/plans", plan("P-2", action("A-2", true)), SRE));
@@ -160,11 +165,13 @@ class ApiErrorsTest {
         JsonNode all = ok(post(mvc, base + "/approvals", Map.of("plan_id", "P-1", "action_id", "A-2", "decision", "approve"),
                 PLATFORM));
         assertThat(all.get("status").asText()).isEqualTo("EXECUTING");
-        ok(post(mvc, base + "/actions", run("P-1", "A-1", "k-1"), AGENT));
+        accepted(post(mvc, base + "/actions", run("P-1", "A-1", "k-1"), AGENT));
+        worker.drain();
         assertThat(status(mvc, id)).isEqualTo("EXECUTING");                       // two actions of the plan still to run
-        ok(post(mvc, base + "/actions", run("P-1", "A-2", "k-2"), AGENT));
-        JsonNode last = ok(post(mvc, base + "/actions", run("P-1", "A-3", "k-3"), AGENT));
-        assertThat(last.get("status").asText()).isEqualTo("VERIFYING");
+        accepted(post(mvc, base + "/actions", run("P-1", "A-2", "k-2"), AGENT));
+        accepted(post(mvc, base + "/actions", run("P-1", "A-3", "k-3"), AGENT));
+        worker.drain();
+        assertThat(status(mvc, id)).isEqualTo("VERIFYING");
 
     }
 
@@ -192,7 +199,8 @@ class ApiErrorsTest {
         String transition = error(post(mvc, base + "/verification", Map.of("recovered", true), SRE), 409, "INVALID_TRANSITION")
                 .get("error").asText();
         ok(post(mvc, base + "/approvals", Map.of("plan_id", "P-1", "decision", "approve"), SRE));
-        ok(post(mvc, base + "/actions", run("P-1", "A-1", "k"), AGENT));
+        accepted(post(mvc, base + "/actions", run("P-1", "A-1", "k"), AGENT));
+        worker.drain();
         String verification = error(post(mvc, base + "/closure", Map.of("recovery", "x", "budget_consumed_percent", 1), SRE), 409,
                 "VERIFICATION_MISSING").get("error").asText();
         assertThat(List.of(approval, transition, verification)).doesNotHaveDuplicates();

@@ -34,6 +34,8 @@ class IncidentLifecycleApiTest {
     @Autowired
     JdbcTemplate jdbc;
     @Autowired
+    com.chabagan.ops.app.worker.ActionExecutor worker;
+    @Autowired
     IncidentProjector projector;
     @Autowired
     IncidentRepository incidents;
@@ -115,16 +117,23 @@ class IncidentLifecycleApiTest {
         JsonNode approved = ok(post(mvc, base + "/approvals", Map.of("plan_id", "P-1", "decision", "approve"), SRE));
         assertThat(approved.get("status").asText()).isEqualTo("EXECUTING");
 
-        // execute: the only action of the plan, so the incident moves on to VERIFYING
-        JsonNode executed = ok(post(mvc, base + "/actions", run("P-1", "A-1", "k-1"), AGENT));
+        // execute: accepted and queued, nothing applied in the request; the worker then runs the only action of the plan
+        JsonNode executed = accepted(post(mvc, base + "/actions", run("P-1", "A-1", "k-1"), AGENT));
         assertThat(executed.get("replayed").asBoolean()).isFalse();
-        assertThat(executed.get("status").asText()).isEqualTo("VERIFYING");
+        assertThat(executed.get("action_status").asText()).isEqualTo("QUEUED");
+        assertThat(executed.get("status").asText()).isEqualTo("EXECUTING");
+        assertThat(types(mvc, id)).contains("action_requested").doesNotContain("action_executed");
+        worker.drain();
+        assertThat(status(mvc, id)).isEqualTo("VERIFYING");
 
         // the same key again, now that the incident has moved on: 200 with the original outcome, recorded, applied once
         JsonNode replay = ok(post(mvc, base + "/actions", run("P-1", "A-1", "k-1"), AGENT));
         assertThat(replay.get("replayed").asBoolean()).isTrue();
-        assertThat(replay.get("outcome")).isEqualTo(executed.get("outcome"));
+        assertThat(replay.get("action_status").asText()).isEqualTo("EXECUTED");
+        assertThat(replay.get("outcome").get("result").asText()).isEqualTo("applied");
         assertThat(replay.get("original_event").get("id").asLong()).isEqualTo(executed.get("event").get("id").asLong());
+        assertThat(replay.get("final_event").get("type").asText()).isEqualTo("action_executed");
+        assertThat(types(mvc, id).stream().filter("action_requested"::equals).count()).isEqualTo(1);
         assertThat(types(mvc, id).stream().filter("action_executed"::equals).count()).isEqualTo(1);
         assertThat(types(mvc, id).stream().filter("action_replayed"::equals).count()).isEqualTo(1);
 
@@ -166,7 +175,8 @@ class IncidentLifecycleApiTest {
         String base = "/incidents/" + id;
         ok(post(mvc, base + "/plans", plan("P-1", action("A-1", false)), PLATFORM));
         assertThat(status(mvc, id)).isEqualTo("PLANNING");   // nothing needs approval: stays in PLANNING until acted on
-        ok(post(mvc, base + "/actions", run("P-1", "A-1", "k-1"), AGENT));
+        accepted(post(mvc, base + "/actions", run("P-1", "A-1", "k-1"), AGENT));
+        worker.drain();
         assertThat(status(mvc, id)).isEqualTo("VERIFYING");
 
         // the indicator did not recover: back to PLANNING with the reason recorded
@@ -189,7 +199,8 @@ class IncidentLifecycleApiTest {
 
         // a second attempt works and a human closes it
         ok(post(mvc, base + "/plans", plan("P-2", action("A-2", false)), PLATFORM));
-        ok(post(mvc, base + "/actions", run("P-2", "A-2", "k-2"), AGENT));
+        accepted(post(mvc, base + "/actions", run("P-2", "A-2", "k-2"), AGENT));
+        worker.drain();
         ok(post(mvc, base + "/verification", Map.of("recovered", true), SRE));
         ok(post(mvc, base + "/closure", Map.of("recovery", "second attempt held", "budget_consumed_percent", 3), SRE));
         assertThat(status(mvc, id)).isEqualTo("RESOLVED");
@@ -307,12 +318,14 @@ class IncidentLifecycleApiTest {
     void historyAnswersForIncidentsPlansAndActionsAndNeverSubstitutesAnId() throws Exception {
         String id = open(mvc, jdbc, "ATTRIBUTED").incidentId();
         ok(post(mvc, "/incidents/" + id + "/plans", plan("P-7", action("A-7", false)), SRE));
-        ok(post(mvc, "/incidents/" + id + "/actions", run("P-7", "A-7", "k-7"), SRE));
+        accepted(post(mvc, "/incidents/" + id + "/actions", run("P-7", "A-7", "k-7"), SRE));
+        worker.drain();
         assertThat(getJson(mvc, "/history/" + id).get("events").size()).isGreaterThan(5);
         JsonNode plan = getJson(mvc, "/history/P-7");
         assertThat(plan.get("entity_id").asText()).isEqualTo("P-7");
         assertThat(plan.get("events").get(0).get("type").asText()).isEqualTo("plan_proposed");
-        assertThat(getJson(mvc, "/history/A-7").get("events").get(0).get("type").asText()).isEqualTo("action_executed");
+        assertThat(getJson(mvc, "/history/A-7").get("events").get(0).get("type").asText()).isEqualTo("action_requested");
+        assertThat(types(mvc, id)).contains("action_executed");
         error(mvc.perform(get("/history/" + id + "-nope")).andReturn(), 404, "UNKNOWN_REFERENCE");
     }
 

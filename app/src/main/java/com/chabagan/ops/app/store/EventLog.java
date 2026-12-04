@@ -83,6 +83,11 @@ public class EventLog {
                 this::row, streamId, type).stream().findFirst();
     }
 
+    /** One event by id. */
+    public Optional<Stored> byId(long id) {
+        return jdbc.query("SELECT " + COLUMNS + " FROM events WHERE id = ?", this::row, id).stream().findFirst();
+    }
+
     /** Every event of one stream, oldest first. */
     public List<Stored> stream(String streamId) {
         return jdbc.query("SELECT " + COLUMNS + " FROM events WHERE stream_id = ? ORDER BY seq", this::row, streamId);
@@ -92,6 +97,13 @@ public class EventLog {
     public int countSince(String type, Instant since) {
         Integer n = jdbc.queryForObject("SELECT count(*) FROM events WHERE stream_type = 'incident' AND type = ? AND at >= ?",
                 Integer.class, type, OffsetDateTime.ofInstant(since, ZoneOffset.UTC));
+        return n == null ? 0 : n;
+    }
+
+    /** As {@link #countSince}, counting only events recorded before {@code beforeEventId} (the event being executed). */
+    public int countRequestsSince(String type, Instant since, long beforeEventId) {
+        Integer n = jdbc.queryForObject("SELECT count(*) FROM events WHERE stream_type = 'incident' AND type = ? AND at >= ? AND id < ?",
+                Integer.class, type, OffsetDateTime.ofInstant(since, ZoneOffset.UTC), beforeEventId);
         return n == null ? 0 : n;
     }
 

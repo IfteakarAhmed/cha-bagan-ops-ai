@@ -33,6 +33,8 @@ class GateGoldenTest {
     MockMvc mvc;
     @Autowired
     JdbcTemplate jdbc;
+    @Autowired
+    com.chabagan.ops.app.worker.ActionExecutor worker;
 
     @BeforeEach
     @AfterEach
@@ -142,9 +144,20 @@ class GateGoldenTest {
 
         // a named person approving the exact action lets it run (L2), and the approver is on the record
         ok(post(mvc, "/incidents/" + id + "/approvals", Map.of("plan_id", planId, "decision", "approve"), SRE));
-        JsonNode done = ok(post(mvc, "/incidents/" + id + "/actions", run, "auto_agent"));
+        JsonNode done = accepted(post(mvc, "/incidents/" + id + "/actions", run, "auto_agent"));
         assertThat(done.get("replayed").asBoolean()).isFalse();
-        assertThat(types(mvc, id)).contains("action_executed");
+        worker.drain();
+        assertThat(types(mvc, id)).contains("action_requested", "action_executed");
+        // the cluster now holds each changed field's previous value, and the history kept the value it replaced
+        for (Map<String, Object> r2 : jdbc.queryForList("SELECT field, previous_value, current_value FROM config_revisions "
+                + "WHERE message LIKE 'EMERGENCY%' AND previous_value IS NOT NULL")) {
+            String held = jdbc.queryForObject("SELECT fields ->> ? FROM sim_objects", String.class, r2.get("field"));
+            assertThat(held).isEqualTo(r2.get("previous_value"));
+            Map<String, Object> change = jdbc.queryForMap("SELECT before, after FROM sim_changes WHERE field = ? AND kind = 'apply'",
+                    r2.get("field"));
+            assertThat(change.get("before")).isEqualTo(r2.get("current_value"));
+            assertThat(change.get("after")).isEqualTo(r2.get("previous_value"));
+        }
     }
 
     // ---------------------------------------------------------------------------------------------- G
