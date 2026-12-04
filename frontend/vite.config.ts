@@ -12,6 +12,11 @@ export default defineConfig({
     proxy: {
       '/healthz': api,
       '/readyz': api,
+      '/services': api,
+      '/slo': api,
+      '/scenarios': api,
+      '/incidents': api,
+      '/history': api,
     },
   },
 })
