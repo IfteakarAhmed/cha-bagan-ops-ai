@@ -23,7 +23,8 @@ import org.springframework.test.web.servlet.MockMvc;
  * One test per error code and the Section 12 validation order: fields, identifiers, idempotency, authorisation and
  * approval, state. Every body is {error, message, detail}.
  */
-@SpringBootTest
+@SpringBootTest(properties = {"ops.agent.path=src/test/resources/gate/agent-open.yaml",
+        "ops.safety.path=src/test/resources/gate/safety-open.yaml"})
 @AutoConfigureMockMvc
 class ApiErrorsTest {
 
@@ -42,7 +43,7 @@ class ApiErrorsTest {
     void invalidInputIs400AndNamesTheField() throws Exception {
         String id = open(mvc, jdbc, "ATTRIBUTED").incidentId();
         String base = "/incidents/" + id;
-        JsonNode e = error(post(mvc, base + "/plans", Map.of("summary", "x"), SRE), 400, "INVALID_INPUT");
+        JsonNode e = error(post(mvc, base + "/plans", Map.of("plan_id", 7), SRE), 400, "INVALID_INPUT");   // an empty body is a ladder plan (A7)
         assertThat(e.get("detail").get("field").asText()).isEqualTo("plan_id");
         error(post(mvc, base + "/plans", plan("P-1"), SRE), 400, "INVALID_INPUT");          // empty actions
         error(post(mvc, base + "/plans", plan("P-1", Map.of("action_id", "A")), SRE), 400, "INVALID_INPUT");
@@ -127,7 +128,7 @@ class ApiErrorsTest {
     void validationRunsInTheStatedOrder() throws Exception {
         String id = open(mvc, jdbc, "ATTRIBUTED").incidentId();
         // 1 fields beat 2 identifiers: bad body on an unknown incident is a 400
-        error(post(mvc, "/incidents/" + id + "-nope/plans", Map.of(), null), 400, "INVALID_INPUT");
+        error(post(mvc, "/incidents/" + id + "-nope/plans", Map.of("actions", List.of()), null), 400, "INVALID_INPUT");
         // 2 identifiers beat 4 authorisation: unknown incident with no role is a 404
         error(post(mvc, "/incidents/" + id + "-nope/closure", Map.of("recovery", "x", "budget_consumed_percent", 1), null), 404,
                 "UNKNOWN_REFERENCE");

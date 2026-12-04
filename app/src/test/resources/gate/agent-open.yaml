@@ -1,0 +1,14 @@
+# Test copy of config/agent.yaml for the lifecycle tests: the agent is trusted to act (L3) so a plan with nothing
+# held needs no approval. The A7 gate tests use the real configuration instead.
+autonomy:
+  default: L3
+  per_action:
+    retry_with_backoff: L3
+    refresh: L3
+    circuit_break_single_route: L3
+    roll_back: L2
+    quarantine: L2
+  kill_switch: false
+budgets:
+  max_actions_per_hour: 1000
+  max_identical_plans: 100

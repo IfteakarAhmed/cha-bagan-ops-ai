@@ -1,4 +1,4 @@
-# API contract: incidents, lifecycle, history (slice A6)
+# API contract: incidents, lifecycle, history, plans and safety gate (slices A6–A7)
 
 For the frontend (Jawad). Everything below was produced by the running API; the examples are real responses (long
 strings shortened with `…`). Machine-readable copy: `GET /v3/api-docs` (OpenAPI 3, springdoc). Base URL in dev:
@@ -137,7 +137,7 @@ Success responses share `{ incident_id, status, event: {id, type, actor, role, a
 |---|---|---|---|---|---|
 | POST | `/incidents/{id}/attribution` | review_attribution | `decision` (`confirm`/`correct`/`decline`), and for a named cause `object_kind`, `object_name`, `field`, `change_event`, optional `previous_value`, `current_value`, `ruled_out[]`, `evidence_ids[]`, `reason` (required for correct/decline), `actor` | `{incident_id, decision, decision_state, status, event, cause, reason}` | 400, 403, 404, 409, 422 |
 | PATCH | `/incidents/{id}` | patch_severity (for `severity`), review_attribution (for `status`) | `severity` (`SEV-1`/`SEV-2`/`SEV-3`) and/or `status` (only `NEEDS_REVIEW`), `reason`, `actor`. Both together are atomic. | `{incident_id, recorded, replayed, event, before, severity, severity_reason, severity_set_by, status}` | 400, 403, 404, 409 |
-| POST | `/incidents/{id}/plans` | plan | `plan_id`, `summary`, `actions[]` (non-empty): `{action_id, action, target, requires_approval (bool), ladder_level?, reason?}` | `{…, plan_id, approval_required_for[], approver_roles[]}` | 400, 403, 404, 409, 422 |
+| POST | `/incidents/{id}/plans` | plan | All optional: `plan_id`, `summary`, `actions[]`: `{action_id, action, target, requires_approval?, ladder_level?, reason?}`. Omit `actions` and the plan is built from the recovery ladder (`ACT-001`, `PLAN-nnn`). A supplied action must be a ladder rung (else 422 with `detail.ladder`). An empty `actions` list is 400. | `{…, plan_id, verdict, approval_required_for[], approver_roles[], plan, ladder, gate, holds[], refusals[]}` (§4.4) | 400, 403, 404, 409, 422 |
 | POST | `/incidents/{id}/approvals` | approve | `plan_id`, `decision` (`approve`/`reject`), `action_id?` (omit to decide the whole plan), `reason` (required for reject) | `{…, plan_id, action_id, decision}` | 400, 403, 404, 409 |
 | POST | `/incidents/{id}/actions` | execute | `plan_id`, `action_id`, `action`, `target`, `idempotency_key` | `{…, plan_id, action_id, replayed, outcome}` | 400, 403, 404, 409, 422 |
 | POST | `/incidents/{id}/verification` | verify | `recovered` (bool), `reason` (required if false), `indicator?` (object) | `{…, recovered}` | 400, 403, 404, 409 |
@@ -147,11 +147,12 @@ Success responses share `{ incident_id, status, event: {id, type, actor, role, a
 | POST | `/incidents/{id}/reopen` | reopen | `reason` | `{…}` | 400, 403, 404, 409 |
 | POST | `/admin/reset` | reset | none | `{reset, removed:{…}, next_incident_id, note}` | 403 |
 
-**Scope of plans, approvals, actions in this slice.** They record the decision, check role, idempotency, approval and
-state, and move the status. There is no recovery ladder, no safety chain (so `RECENT_HUMAN_CHANGE` is never raised yet) and no cluster
-side effect: `outcome.side_effect` says `none in this build`. R4/R5 add those behind the same endpoints. Approving a plan with
+**Scope of plans, approvals, actions.** Plans come from the recovery ladder and pass the safety chain (§4.4). Approvals, actions
+and the rest record the decision, check role, idempotency, approval and state, and move the status. There is still no cluster
+side effect: `outcome.side_effect` says `none in this build` (R5). Approving a plan with
 two actions that need approval stays in AWAITING_APPROVAL until each is approved (or the whole plan is, with no `action_id`).
-The last action of a plan moves the incident EXECUTING → VERIFYING by itself.
+The last action of a plan moves the incident EXECUTING → VERIFYING by itself. The gate runs again when an action is executed,
+with fresh evidence (§4.4).
 
 #### Real examples (one incident, scenario A, from detection to closure and reopen)
 
@@ -257,6 +258,84 @@ TRUNCATE through; nothing else), and restarts the `INC-` sequence. It does not r
 | GET | `/scenarios/{dataset}/attribution` | — | R2: opens the incident, runs attribution and severity, records them (`incident_id`, `incident_status`, `attribution`, `impact`, `severity`) |
 | GET | `/scenarios/{dataset}/impact` | — | R3 impact without opening an incident |
 
+### 4.4 Recovery ladder and safety chain (slice A7)
+
+Config: `config/ladder.yaml` (rungs, conditions, idempotency, reversibility, blast radius, autonomy), `config/safety.yaml`
+(guard order, 30-minute human window, emergency pattern, GitOps context keys, blast-radius limit), `config/agent.yaml`
+(autonomy level, per-action level, budgets; read only). All three reload when the file changes. Code: `core/remediation`
+(ladder), `core/safety` (guards, one class per guard in `core/safety/guard`), port `core/incident/IncidentCommand`.
+
+**Ladder.** retry with backoff → refresh → circuit-break → fall back → roll back → quarantine → escalate. The first rung whose
+conditions match the cause (mechanism, cause kind, scope, whether a previous value is recorded) is chosen; `ladder.considered`
+lists every rung as `chosen`, `skipped` (with the reason) or `not_reached`. Restart is not a rung. Each action carries
+`idempotency_class`, `reversible`, `reversibility`, `blast_radius`, `safety_class` (`safe_to_automate` / `needs_approval` /
+`irreversible`), `autonomy_required` and `reason`.
+
+**Gate.** Eight guards in the order of `safety.chain`: `human_recency`, `emergency`, `self_heal_owner`, `sync_window`,
+`idempotency`, `blast_radius`, `autonomy_level`, `approval`. Each returns PASS, HOLD or REFUSE. A REFUSE ends the chain; HOLDs
+accumulate. A guard is a class in `core/safety/guard` with a no-arg constructor; adding one needs only the class and its name in
+`safety.chain`. A guard changes an action only when `action.target` equals the cause's object (never the nearest match).
+
+| Plan result | Status | `verdict` |
+|---|---|---|
+| Every guard passes | PLANNING | `allowed` |
+| At least one HOLD, no refusal | AWAITING_APPROVAL | `held_for_approval` (`approval_required_for`, `approver_roles`, an `approval_requested` event with the holds) |
+| A REFUSE | ESCALATED | `refused_and_escalated` (`action_refused` event per refusal, then `incident_escalated`) |
+| The chosen rung is the terminal one (escalate) | ESCALATED | `escalated` |
+
+The response is `200` in all four cases. `gate` is the verdicts per action: `{guard, outcome, reason, evidence}`.
+
+`holds[]` : `{action_id, held_by[], reasons[]}`. `refusals[]`: `{action_id, guard, reason, evidence, kind}`.
+
+Real example, scenario F (`POST /incidents/INC-0001/plans` with `{}`) → `200`, status `AWAITING_APPROVAL`, `verdict: held_for_approval`,
+action `roll_back` on `DestinationRule/ledger-service`:
+```json
+"holds": [ { "action_id": "ACT-001",
+  "held_by": [ "human_recency", "emergency", "blast_radius", "autonomy_level", "approval" ],
+  "reasons": [
+    "tanvir.ahmed@kolapata.example changed DestinationRule/ledger-service 22 min ago (limit 30 min). A person must approve.",
+    "Commit f3e8d21 is an emergency change (its message matches ^EMERGENCY-). It is not undone automatically.",
+    "Blast radius is SERVICE_WIDE across 3 service(s); the limit is CANARY_SUBSET.",
+    "roll_back needs L2; this incident is at L1.",
+    "Held for approval by sre_oncall or platform_engineer: human_recency, emergency, blast_radius, autonomy_level." ] } ]
+```
+The person is a principal declared in `context.human_principals` (plus the optional `safety.human_recency.bot_patterns`
+list, which names accounts to treat as bots). The age is Clock now minus the change time.
+
+Real example, scenario G (same call) → `200`, status `ESCALATED`, `verdict: refused_and_escalated`. The refusing verdict:
+```json
+{ "guard": "self_heal_owner", "outcome": "REFUSE",
+  "reason": "argocd (infra-mesh) has self-heal on for infra/mesh and reverts out-of-band changes within 30 s. A direct fix would be undone.",
+  "evidence": { "controller": "argocd", "app": "infra-mesh", "path": "infra/mesh", "self_heal": true, "auto_sync": true,
+    "revert_within_seconds": 30, "self_heal_backoff_seconds": [2, 6, 18, 54, 162, 300],
+    "target": "DestinationRule/ledger-service",
+    "evidence": { "logs": [ { "id": "LOG-G1", "…": "…" }, { "id": "LOG-G2", "…": "…" } ],
+                  "metrics": [ { "id": "MET-G3", "name": "argocd_app_sync_total", "value": 6.0 },
+                               { "id": "MET-G4", "name": "argocd_app_info", "value": 1.0 } ] },
+    "predicted_flap": {
+      "high": { "label": "computed", "error_rate": 0.142, "burn_rate": 142.0, "errors": 4260, "requests": 30000 },
+      "low":  { "label": "computed", "available": false,
+                "reason": "the data holds no window from before the change took effect, so the healed-state rate cannot be computed" },
+      "fixture_note": { "label": "fixture note",
+                "text": "an out-of-band fix flaps between about 0.7% and 14% (Git holds the bad value), with growing self-heal backoff" },
+      "summary": "Predicted flap: with the Git value in place 14.2% of requests fail (burn 142.0x); …" } } }
+```
+Both ends of the flap are computed from the data or reported as not computable. The fixture's own figures are shown only as the
+labelled `fixture_note`.
+
+**Sync window.** A change-freeze or sync window on the controller's path makes `sync_window` HOLD, never REFUSE: the proposal
+waits for the window (`next_open` and the local time are in the evidence).
+
+**At execution.** `POST …/actions` runs the gate again with fresh evidence, after the role and idempotency checks.
+- A REFUSE → `409 INVALID_TRANSITION` with `detail.kind = "self_heal_conflict"` (the guard id for any other refusing guard), the
+  controller and the evidence. No fourth 409 code exists. The incident stays as it is.
+- A HOLD without a human approval → `409 RECENT_HUMAN_CHANGE` for `human_recency` / `emergency` holds (`detail`: `principal`,
+  `age_minutes`, `commit`, `state_left`, `next_step`), otherwise `409 APPROVAL_MISSING`.
+- A named human approval (`POST …/approvals`) covers holds, counting as L2. It never covers a refusal.
+- `action_executed` carries `approved_by` and the `gate` verdicts.
+
+Refusals are history: `action_refused` `{action_id, guard, reason, evidence, kind}` appears in `GET /incidents/{id}/history`.
+
 ## 5. Additions beyond the statement
 
 The statement fixes the states, the history event list (§9), the roles in prose (§2) and the 12 error situations. These are the
@@ -274,6 +353,8 @@ places this build goes past it, with the reason, so they are easy to defend:
 | `POST …/escalation`, `/resume`, `/reopen` | §9 defines the transitions; §11 names no route for them. |
 | `approvals` takes only `approve` / `reject` | §9 has no AWAITING_APPROVAL → ESCALATED path, so escalation is its own endpoint from PLANNING, EXECUTING or VERIFYING. |
 | Pipeline attribution never overrides a human | Once an incident is past ATTRIBUTING (NEEDS_REVIEW, ATTRIBUTED or later) a regenerated attribution is recorded as processing state and the status stays. |
+| Optional plan body, ladder plan when `actions` is omitted | The statement says a plan is proposed from the ladder; the caller needs to give nothing. A supplied action must be a ladder rung. |
+| Events `action_refused` and `approval_requested` carry the guard verdicts | §9 asks refusals to name the guard and the evidence. |
 | `budget_consumed_percent` on closure | §9 requires the closure to state the budget consumed; the caller supplies it (R5 will fill it from the indicator). |
 | Error code names | The statement writes `<CODE>`; the names in §6 are this build's catalogue. |
 
@@ -285,8 +366,8 @@ places this build goes past it, with the reason, so they are easy to defend:
 | `UNKNOWN_REFERENCE` | 404 | unknown incident, plan, action, service, object, revision, scenario, path | `kind`, the id that was not found. Never replaced by a similar id. |
 | `FORBIDDEN_ROLE` | 403 | missing/unknown `X-Role`, or the role lacks the permission | `permission`, `roles_with_permission[]`, `presented_role`, `role_known` |
 | `APPROVAL_MISSING` | 409 | executing an action whose approval has not been granted | `approver_roles[]`, `plan_id`, `action_id`, `current_status` |
-| `INVALID_TRANSITION` | 409 | the command is not valid from the current status | `current_status`, `attempted`, `allowed_now[]`, `prior_state_retained` |
-| `RECENT_HUMAN_CHANGE` | 409 | the target was changed by a human too recently. **Declared; raised by the R4 safety chain, not by this slice.** | the human, the time of their change, the state left in |
+| `INVALID_TRANSITION` | 409 | the command is not valid from the current status, or a safety guard refuses the action at execution (`detail.kind = "self_heal_conflict"` or the guard id, with the controller and evidence) | `current_status`, `attempted`, `allowed_now[]`, `prior_state_retained`, `kind?` |
+| `RECENT_HUMAN_CHANGE` | 409 | executing an action on a target a human changed less than the configured window ago (or by an emergency change) without a named human approval. Raised by the safety chain (§4.4) | `principal`, `age_minutes`, `commit`, `state_left`, `next_step` |
 | `VERIFICATION_MISSING` | 409 | closure with no passed verification | `current_status`, `next_step` |
 | `SOURCE_UNAVAILABLE` | 503 | the store, an AI or a telemetry source is unavailable | `cause`, `kind` |
 
@@ -302,6 +383,10 @@ Section 9: `incident_detected`, `indicator_computed`, `cause_attributed`, `cause
 the full `payload`. The log is append-only; the `incidents` row is a cache of the fold of its events.
 
 ## 8. Known limits
+
+- The cluster is not touched yet (R5): an executed action records the decision and the gate verdicts only.
+- The official `advanced/variants/gitops-sync-window.json` is declined by R2 in this build (it carries change events but no config revisions), so no plan can be made from it; the sync-window test grafts its `sync_windows` onto the self-heal fixture.
+- The low end of G's predicted flap needs a window from before the change; where the data has none it is reported as not computable.
 
 - Severity is computed when the attribution is generated (R3 limit unchanged): a human correction does not recompute it.
 - `blast_radius` is a recomputable view refreshed from telemetry; it is not part of the event fold.

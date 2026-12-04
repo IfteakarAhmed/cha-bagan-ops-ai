@@ -29,5 +29,11 @@ ops:
     path: ${ROLES_PATH:config/roles.yaml}              # who may do what: role id / display name -> permissions; re-read when the file changes
   impact:
     path: ${IMPACT_PATH:config/impact.yaml}            # R3 retry counters, replica gauges, severity rules; re-read when the file changes
+  ladder:
+    path: ${LADDER_PATH:config/ladder.yaml}            # R4 recovery ladder: rungs, classifications, policy conditions; re-read when the file changes
+  safety:
+    path: ${SAFETY_PATH:config/safety.yaml}            # R4 safety chain: guard order, human-recency minutes, patterns, blast-radius limit
+  agent:
+    path: ${AGENT_PATH:config/agent.yaml}              # autonomy levels, kill switch, action budgets (read only here)
   clock:
     mode: ${CLOCK_MODE:fixture}                        # fixture (now = decision_time else window.end) | system

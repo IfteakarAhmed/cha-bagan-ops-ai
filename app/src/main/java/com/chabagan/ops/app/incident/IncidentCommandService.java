@@ -6,16 +6,25 @@ import com.chabagan.ops.app.api.Fields;
 import com.chabagan.ops.app.api.RoleGuard;
 import com.chabagan.ops.app.incident.IncidentLifecycle.Applied;
 import com.chabagan.ops.app.incident.IncidentLifecycle.Step;
+import com.chabagan.ops.app.safety.GateService;
+import com.chabagan.ops.app.store.DatasetInfo;
+import com.chabagan.ops.app.store.DatasetRepository;
 import com.chabagan.ops.app.store.Actor;
 import com.chabagan.ops.app.store.EventLog;
 import com.chabagan.ops.app.store.IncidentProjector;
 import com.chabagan.ops.core.incident.EventTypes;
+import com.chabagan.ops.core.incident.IncidentCommand;
 import com.chabagan.ops.core.incident.Incident;
 import com.chabagan.ops.core.incident.IncidentStatus;
 import com.chabagan.ops.core.incident.Permission;
 import com.chabagan.ops.core.incident.Snapshot;
 import com.chabagan.ops.core.incident.Trigger;
 import com.chabagan.ops.core.observe.Clock;
+import com.chabagan.ops.core.remediation.LadderPolicy;
+import com.chabagan.ops.core.remediation.ProposedAction;
+import com.chabagan.ops.core.remediation.Rung;
+import com.chabagan.ops.core.safety.Decision;
+import com.chabagan.ops.core.safety.Verdict;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.time.Instant;
@@ -33,19 +42,27 @@ import org.springframework.stereotype.Service;
  * The lifecycle commands of the API: plans, approvals, actions, verification, closure, escalation, resume, reopen.
  * Each follows the Section 12 order: fields, identifiers, idempotency, authorisation and approval, state. In this
  * slice they record decisions and move the status; the ladder, the safety chain and the cluster side effect arrive
- * with R4/R5, so an executed action here is a recorded decision, not a change to a cluster.
+ * with R4/R5, so an executed action here is a recorded decision, not a change to a cluster. Plans come from
+ * {@link PlanService}; execution goes through the safety gate again, with fresh evidence, before anything is recorded
+ * as done. Implements the driving port {@link IncidentCommand}.
  */
 @Service
-public class IncidentCommandService {
+public class IncidentCommandService implements IncidentCommand {
 
     private final IncidentLifecycle lifecycle;
     private final RoleGuard roles;
     private final EventLog events;
     private final Clock clock;
     private final ObjectMapper mapper;
+    private final PlanService plans;
+    private final GateService gate;
+    private final DatasetRepository datasets;
 
     public IncidentCommandService(IncidentLifecycle lifecycle, RoleGuard roles, EventLog events, Clock clock,
-            ObjectMapper mapper) {
+            ObjectMapper mapper, PlanService plans, GateService gate, DatasetRepository datasets) {
+        this.plans = plans;
+        this.gate = gate;
+        this.datasets = datasets;
         this.lifecycle = lifecycle;
         this.roles = roles;
         this.events = events;
@@ -56,63 +73,7 @@ public class IncidentCommandService {
     // ------------------------------------------------------------------------------------------------- plans
 
     public Map<String, Object> propose(String incidentId, JsonNode body, Actor headers) {
-        Fields f = Fields.of(body);
-        String planId = f.string("plan_id");
-        String summary = f.string("summary");
-        List<Map<String, Object>> actions = new ArrayList<>();
-        Set<String> seen = new LinkedHashSet<>();
-        for (JsonNode a : f.array("actions")) {
-            Fields af = Fields.of(a);
-            Map<String, Object> m = new LinkedHashMap<>();
-            String actionId = af.string("action_id");
-            if (!seen.add(actionId)) {
-                throw Fields.invalid("action_id '" + actionId + "' appears twice in the plan", "actions.action_id",
-                        "unique per plan");
-            }
-            m.put("action_id", actionId);
-            m.put("action", af.string("action"));
-            m.put("target", af.string("target"));
-            m.put("requires_approval", af.bool("requires_approval"));
-            m.put("ladder_level", af.optString("ladder_level"));
-            m.put("reason", af.optString("reason"));
-            actions.add(m);
-        }
-        Actor stated = stated(f, headers);
-        Snapshot snap = lifecycle.state(incidentId);                       // 2. identifiers
-        if (plan(incidentId, planId).isPresent()) {
-            throw new ApiException(ErrorCode.INVALID_INPUT, org.springframework.http.HttpStatus.UNPROCESSABLE_ENTITY,
-                    "plan_id '" + planId + "' already exists on " + incidentId, Map.of("field", "plan_id"));
-        }
-        Actor who = roles.require(stated, Permission.PLAN);                // 4. authorisation
-        Instant at = clock.now();
-        Map<String, Object> p = new LinkedHashMap<>();
-        p.put("plan_id", planId);
-        p.put("summary", summary);
-        p.put("actions", actions);
-        p.put("note", "plan " + planId + " proposed: " + summary);
-        List<Step> steps = new ArrayList<>();
-        // 5. state: a first plan comes from ATTRIBUTED; a new plan after a return path is made in PLANNING.
-        if (snap.status() == IncidentStatus.PLANNING) {
-            steps.add(Step.event(EventTypes.PLAN_PROPOSED, p));
-        } else {
-            steps.add(Step.of(Trigger.BEGIN_PLANNING, EventTypes.PLAN_PROPOSED, p, "plan " + planId + " proposed"));
-        }
-        List<String> needing = actions.stream().filter(a -> Boolean.TRUE.equals(a.get("requires_approval")))
-                .map(a -> (String) a.get("action_id")).toList();
-        if (!needing.isEmpty()) {
-            Map<String, Object> r = new LinkedHashMap<>();
-            r.put("plan_id", planId);
-            r.put("action_ids", needing);
-            r.put("approver_roles", roles.table().holders(Permission.APPROVE));
-            r.put("note", "approval requested for " + needing + " of plan " + planId);
-            steps.add(Step.of(Trigger.REQUEST_APPROVAL, EventTypes.APPROVAL_REQUESTED, r, "plan has actions that need approval"));
-        }
-        Applied applied = lifecycle.apply(incidentId, who, at, steps);
-        Map<String, Object> out = result(applied);
-        out.put("plan_id", planId);
-        out.put("approval_required_for", needing);
-        out.put("approver_roles", needing.isEmpty() ? List.of() : roles.table().holders(Permission.APPROVE));
-        return out;
+        return plans.propose(incidentId, body, headers);
     }
 
     // --------------------------------------------------------------------------------------------- approvals
@@ -212,18 +173,56 @@ public class IncidentCommandService {
             return out;
         }
         Actor who = roles.require(stated, Permission.EXECUTE);             // 4. authorisation ...
-        if (planned.path("requires_approval").asBoolean() && !approved(incidentId, planId, actionId)) {   // ... and approval
+        String approver = approver(incidentId, planId, actionId);          // ... and approval, through the safety gate
+        Decision decision = gateAtExecution(incidentId, snap, planned, actionId, key, approver);
+        if (decision != null && decision.refused()) {
+            Verdict r = decision.refusal();
+            Map<String, Object> d = new LinkedHashMap<>();
+            d.put("kind", PlanService.kind(r.guard()));
+            d.put("guard", r.guard());
+            d.put("reason", r.reason());
+            d.put("evidence", r.evidence());
+            d.put("plan_id", planId);
+            d.put("action_id", actionId);
+            d.put("current_status", snap.status().name());
+            d.put("prior_state_retained", true);
+            String why = r.reason() + " The incident stays " + snap.status();
+            lifecycle.recordRefusal(incidentId, who, at, "execute " + actionId, ErrorCode.INVALID_TRANSITION, why,
+                    snap.status().name(), refusalFacts(planId, actionId, r));
+            throw new ApiException(ErrorCode.INVALID_TRANSITION, why, d);
+        }
+        boolean needsApproval = planned.path("requires_approval").asBoolean() || (decision != null && decision.held());
+        if (needsApproval && approver == null) {
+            Verdict recent = decision == null ? null : decision.holds().stream()
+                    .filter(h -> "human_recency".equals(h.guard()) || "emergency".equals(h.guard())).findFirst().orElse(null);
             Map<String, Object> d = new LinkedHashMap<>();
             d.put("plan_id", planId);
             d.put("action_id", actionId);
             d.put("approver_roles", roles.table().holders(Permission.APPROVE));
             d.put("current_status", snap.status().name());
             d.put("prior_state_retained", true);
-            String why = "Action " + actionId + " needs approval that has not been granted; approver roles: "
-                    + d.get("approver_roles") + ". The incident stays " + snap.status();
-            lifecycle.recordRefusal(incidentId, who, at, "execute " + actionId, ErrorCode.APPROVAL_MISSING, why,
-                    snap.status().name());
-            throw new ApiException(ErrorCode.APPROVAL_MISSING, why, d);
+            ErrorCode code;
+            String why;
+            if (recent != null) {
+                code = ErrorCode.RECENT_HUMAN_CHANGE;
+                d.put("kind", "human_recency".equals(recent.guard()) ? "recent_human_change" : "emergency_change");
+                d.put("guard", recent.guard());
+                d.putAll(recent.evidence());
+                d.put("state_left", snap.status().name());
+                d.put("next_step", "Review the change with its author instead of acting automatically; a person can approve "
+                        + "the action (POST /incidents/" + incidentId + "/approvals).");
+                why = recent.reason() + " Nothing was executed; the incident stays " + snap.status() + ". Review it instead of acting.";
+            } else {
+                code = ErrorCode.APPROVAL_MISSING;
+                if (decision != null) {
+                    d.put("holds", decision.holds().stream().map(Verdict::toMap).toList());
+                }
+                why = "Action " + actionId + " needs approval that has not been granted; approver roles: "
+                        + d.get("approver_roles") + ". The incident stays " + snap.status();
+            }
+            lifecycle.recordRefusal(incidentId, who, at, "execute " + actionId, code, why, snap.status().name(),
+                    recent == null ? Map.of() : refusalFacts(planId, actionId, recent));
+            throw new ApiException(code, why, d);
         }
         List<Step> steps = new ArrayList<>();                              // 5. state
         if (snap.status() != IncidentStatus.EXECUTING) {
@@ -238,7 +237,10 @@ public class IncidentCommandService {
         p.put("action", action);
         p.put("target", target);
         p.put("outcome", outcome);
-        p.put("note", "action " + actionId + " (" + action + " on " + target + ") recorded as executed by " + who.actor());
+        p.put("approved_by", approver);
+        p.put("gate", decision == null ? null : decision.verdicts().stream().map(Verdict::toMap).toList());
+        p.put("note", "action " + actionId + " (" + action + " on " + target + ") recorded as executed by " + who.actor()
+                + (approver == null ? "" : ", approved by " + approver));
         boolean last = remaining(incidentId, plan, actionId).isEmpty();
         if (last) {
             steps.add(Step.of(Trigger.COMPLETE_EXECUTION, EventTypes.ACTION_EXECUTED, p, "every action of plan " + planId + " has run").withKey(key));
@@ -358,14 +360,54 @@ public class IncidentCommandService {
     // ----------------------------------------------------------------------------------------------- helpers
 
     private Actor stated(Fields f, Actor headers) {
-        String actor = f.optString("actor");
-        if (actor == null && !Actor.SYSTEM.actor().equals(headers.actor())) {
-            actor = headers.actor();
+        return CommandSupport.stated(f, headers);
+    }
+
+    /** Who approved this action (or its whole plan), or null. */
+    private String approver(String incidentId, String planId, String actionId) {
+        return events.stream(IncidentProjector.stream(incidentId)).stream().filter(e ->
+                EventTypes.APPROVAL_DECIDED.equals(e.type()) && planId.equals(e.payload().path("plan_id").asText())
+                        && "approve".equals(e.payload().path("decision").asText())
+                        && (e.payload().path("action_id").isNull() || actionId.equals(e.payload().path("action_id").asText())))
+                .map(EventLog.Stored::actor).findFirst().orElse(null);
+    }
+
+    /**
+     * The safety chain at the moment of execution, with fresh evidence. Null when the plan cannot be rebuilt (no
+     * dataset or attribution, an action no longer on the ladder): the plan's own approval flag then decides.
+     */
+    private Decision gateAtExecution(String incidentId, Snapshot snap, JsonNode planned, String actionId, String key,
+            String approver) {
+        Optional<DatasetInfo> d = datasets.find(snap.datasetId());
+        if (d.isEmpty()) {
+            return null;
         }
-        if (actor == null) {
-            throw Fields.invalid("'actor' is required (in the body or the X-Actor header)", "actor", "non-empty string");
+        try {
+            Optional<GateService.Basis> basis = gate.basis(incidentId, d.get());
+            LadderPolicy policy = gate.policy();
+            Optional<Rung> rung = policy.config().find(planned.path("action").asText());
+            if (basis.isEmpty() || rung.isEmpty()) {
+                return null;
+            }
+            boolean requested = planned.has("approval_requested_by_proposer")
+                    ? planned.path("approval_requested_by_proposer").asBoolean() : planned.path("requires_approval").asBoolean();
+            ProposedAction a = policy.action(rung.get(), actionId, planned.path("target").asText(),
+                    planned.path("reason").asText(""), basis.get().facts(), requested);
+            return gate.evaluate(incidentId, d.get(), basis.get(), a, key, approver, 0);
+        } catch (RuntimeException e) {
+            throw new ApiException(ErrorCode.SOURCE_UNAVAILABLE, "The safety gate could not be evaluated (" + e.getMessage()
+                    + "); nothing was executed.", Map.of("kind", "safety_gate", "prior_state_retained", true));
         }
-        return Actor.of(actor, headers.role());   // the role is taken from X-Role only
+    }
+
+    private static Map<String, Object> refusalFacts(String planId, String actionId, Verdict v) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("plan_id", planId);
+        m.put("action_id", actionId);
+        m.put("kind", PlanService.kind(v.guard()));
+        m.put("guard", v.guard());
+        m.put("evidence", v.evidence());
+        return m;
     }
 
     private String canonicalRole(Actor a) {
@@ -455,17 +497,60 @@ public class IncidentCommandService {
     }
 
     private static Map<String, Object> eventRef(EventLog.Stored e) {
-        return Map.of("id", e.id(), "type", e.type(), "actor", e.actor(), "role", e.role(), "at", e.at());
+        return CommandSupport.eventRef(e);
     }
 
     private static Map<String, Object> result(Applied a) {
-        Map<String, Object> out = new LinkedHashMap<>();
-        out.put("incident_id", a.incident().incidentId());
-        out.put("status", a.incident().status().name());
-        EventLog.Stored d = a.domainEvent();
-        out.put("event", d == null ? null : eventRef(d));
-        out.put("transitions", a.transitions().stream()
-                .map(t -> Map.of("from", t.from().name(), "to", t.to().name())).toList());
-        return out;
+        return CommandSupport.result(a);
+    }
+
+    // ------------------------------------------------------------------------- the driving port (IncidentCommand)
+
+    private JsonNode node(Map<String, Object> body) {
+        return body == null ? null : mapper.valueToTree(body);
+    }
+
+    private static Actor actor(Caller c) {
+        return Actor.of(c == null ? null : c.actor(), c == null ? null : c.role());
+    }
+
+    @Override
+    public Map<String, Object> propose(String incidentId, Map<String, Object> body, Caller caller) {
+        return propose(incidentId, node(body), actor(caller));
+    }
+
+    @Override
+    public Map<String, Object> decide(String incidentId, Map<String, Object> body, Caller caller) {
+        return decide(incidentId, node(body), actor(caller));
+    }
+
+    @Override
+    public Map<String, Object> execute(String incidentId, Map<String, Object> body, Caller caller) {
+        return execute(incidentId, node(body), actor(caller));
+    }
+
+    @Override
+    public Map<String, Object> verify(String incidentId, Map<String, Object> body, Caller caller) {
+        return verify(incidentId, node(body), actor(caller));
+    }
+
+    @Override
+    public Map<String, Object> close(String incidentId, Map<String, Object> body, Caller caller) {
+        return close(incidentId, node(body), actor(caller));
+    }
+
+    @Override
+    public Map<String, Object> escalate(String incidentId, Map<String, Object> body, Caller caller) {
+        return escalate(incidentId, node(body), actor(caller));
+    }
+
+    @Override
+    public Map<String, Object> resume(String incidentId, Map<String, Object> body, Caller caller) {
+        return resume(incidentId, node(body), actor(caller));
+    }
+
+    @Override
+    public Map<String, Object> reopen(String incidentId, Map<String, Object> body, Caller caller) {
+        return reopen(incidentId, node(body), actor(caller));
     }
 }

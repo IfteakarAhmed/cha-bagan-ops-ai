@@ -1,0 +1,37 @@
+# R4 safety chain (slice A7). Thresholds and patterns for the guards; nothing here names a service, object or scenario.
+# Autonomy levels, the kill switch and the action budgets are read (not written) from config/agent.yaml.
+
+# Guards run in this order. A refusal ends the chain; a hold is recorded and the chain goes on. A guard class that is
+# not named here, or a name with no class, stops startup: no guard is skipped silently.
+chain: [human_recency, emergency, self_heal_owner, sync_window, idempotency, blast_radius, autonomy_level, approval]
+
+human_recency:
+  minutes: 30
+  principals_context_key: human_principals   # the scenario declares its human principals here; nobody else counts as human
+  bot_patterns: []                           # regexes: an author matching one is never treated as human
+
+emergency:
+  fallback_pattern: ""                       # used only when the scenario declares none (context.declared_emergency_pattern)
+
+gitops:
+  controllers_context_key: controllers
+  sync_windows_context_key: sync_windows
+  evidence:                                  # records that show a controller contending for the object
+    logs:
+      - contains: self-heal
+      - contains: out-of-band
+    metrics:
+      - name: argocd_app_sync_total
+        labels: { app: "{app}", initiated_by: self-heal }
+      - name: argocd_app_info
+        labels: { app: "{app}", self_heal: "true" }
+  flap:                                      # predicted flap while the bad value stays in Git
+    requests_metric: http_requests_total
+    errors_metric: http_requests_errors_total
+    note_context_key: fixture_notes          # the fixture's own corrections text, quoted and labelled as such
+    note_contains: flap
+
+blast_radius:
+  scope_order: [SINGLE_INSTANCE, CANARY_SUBSET, INTERNAL_DEPENDENCY, SERVICE_WIDE, UNATTRIBUTED_OBSERVED]
+  max_scope: CANARY_SUBSET                   # a wider scope is held for a person
+  max_services: 3

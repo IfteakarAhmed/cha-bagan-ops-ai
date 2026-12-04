@@ -1,0 +1,124 @@
+# R4 recovery ladder (slice A7). Rungs run from least to most invasive; the policy takes the first rung whose `when`
+# holds and stores why every other rung was passed over. There is no restart rung: a plan may not start by
+# restarting what looks broken. Nothing here names a service, an object or a scenario.
+#
+#   id            action name used in plans and on the API
+#   level         the words a person reads
+#   idempotency   idempotent | non_idempotent | irreversible
+#   reversible    can it be taken back? (`reversibility` says how)
+#   blast_radius  text, or from_impact = the R3 scope of the incident
+#   applies_via   cluster (straight to the running cluster) | git (a revert PR); the self-heal guard only
+#                 refuses `cluster`
+#   changes_target  true when it alters the object the incident is about (human / emergency / self-heal guards)
+#   terminal      true = hands the incident to a person and changes nothing
+#   autonomy_key  key in config/agent.yaml autonomy.per_action (overrides `autonomy`); default = id
+#   autonomy      L0..L3 the action needs
+#   when          always | cause_kind | mechanism | scope | attributed | has_previous_value  (all must hold)
+#   chosen_because / skip_reason   {object} {mechanism} {field} {cause_kind} {scope} {service}
+rungs:
+  - id: retry_with_backoff
+    level: retry with backoff
+    order: 1
+    idempotency: idempotent
+    reversible: true
+    reversibility: nothing is changed; stopping the retries undoes it
+    blast_radius: one route
+    applies_via: cluster
+    changes_target: false
+    autonomy: L3
+    when:
+      mechanism: [outlier_ejection]
+    chosen_because: "{mechanism} clears by itself, so retrying with backoff is enough."
+    skip_reason: "{mechanism} does not clear by itself; retries would add load against {object}."
+
+  - id: refresh
+    level: refresh
+    order: 2
+    idempotency: idempotent
+    reversible: true
+    reversibility: the previous cached state can be reloaded
+    blast_radius: one workload
+    applies_via: cluster
+    changes_target: false
+    autonomy: L3
+    when:
+      cause_kind: [STALE_STATE]
+    chosen_because: "The evidence shows stale state, so refresh it."
+    skip_reason: "The evidence shows no stale configuration or endpoint state."
+
+  - id: circuit_break
+    level: circuit-break
+    order: 3
+    idempotency: idempotent
+    reversible: true
+    reversibility: the breaker is closed again by removing the rule
+    blast_radius: one route
+    applies_via: cluster
+    changes_target: true
+    autonomy_key: circuit_break_single_route
+    autonomy: L3
+    when:
+      mechanism: [route_timeout]
+    chosen_because: "A slow dependency on one route: open the breaker on that route."
+    skip_reason: "{mechanism} is not a slow dependency on one route, so a breaker would not help."
+
+  - id: fall_back
+    level: fall back
+    order: 4
+    idempotency: idempotent
+    reversible: true
+    reversibility: traffic is shifted back to the original target
+    blast_radius: from_impact
+    applies_via: cluster
+    changes_target: true
+    autonomy: L2
+    when:
+      cause_kind: [CANARY_ROUTE]
+    chosen_because: "The failures are confined to {object}; send its traffic back to the stable subset."
+    skip_reason: "The failures are not confined to a canary subset."
+
+  - id: roll_back
+    level: roll back
+    order: 5
+    idempotency: idempotent
+    reversible: true
+    reversibility: the changed value is restored; rolling forward reapplies the reverted one
+    blast_radius: from_impact
+    applies_via: cluster
+    changes_target: true
+    autonomy: L2
+    when:
+      cause_kind: [CONFIG_CHANGE]
+      has_previous_value: true
+    chosen_because: "{field} on {object} was changed and its previous value is recorded; restore it."
+    skip_reason: "No changed field with a recorded previous value to go back to."
+
+  - id: quarantine
+    level: quarantine
+    order: 6
+    idempotency: non_idempotent
+    reversible: true
+    reversibility: the instance is released from quarantine
+    blast_radius: from_impact
+    applies_via: cluster
+    changes_target: true
+    autonomy: L2
+    when:
+      cause_kind: [WORKLOAD_INSTANCE]
+    chosen_because: "One instance ({object}) is failing; take it out of rotation."
+    skip_reason: "The failure is not confined to one instance."
+
+  - id: escalate
+    level: escalate
+    order: 7
+    idempotency: idempotent
+    reversible: true
+    reversibility: nothing is changed; a person is asked to decide
+    blast_radius: none
+    applies_via: git
+    changes_target: false
+    terminal: true
+    autonomy: L1
+    when:
+      always: true
+    chosen_because: "No safe automatic rung applies to this cause; a person decides."

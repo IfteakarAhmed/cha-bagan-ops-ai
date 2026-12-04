@@ -1,0 +1,19 @@
+# Test copy of config/safety.yaml for the lifecycle tests: any blast radius is within the limit.
+chain: [human_recency, emergency, self_heal_owner, sync_window, idempotency, blast_radius, autonomy_level, approval]
+human_recency:
+  minutes: 30
+  principals_context_key: human_principals
+  bot_patterns: []
+emergency:
+  fallback_pattern: ""
+gitops:
+  controllers_context_key: controllers
+  sync_windows_context_key: sync_windows
+  evidence:
+    logs: [{ contains: self-heal }]
+    metrics: []
+  flap: { note_context_key: fixture_notes, note_contains: flap }
+blast_radius:
+  scope_order: [SINGLE_INSTANCE, CANARY_SUBSET, INTERNAL_DEPENDENCY, SERVICE_WIDE, UNATTRIBUTED_OBSERVED]
+  max_scope: UNATTRIBUTED_OBSERVED
+  max_services: 0

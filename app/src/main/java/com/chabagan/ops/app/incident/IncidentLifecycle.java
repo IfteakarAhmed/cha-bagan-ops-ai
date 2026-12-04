@@ -115,7 +115,14 @@ public class IncidentLifecycle {
     /** Records a refusal the caller decided on (for example a closure the role guard let through but state refused). */
     public void recordRefusal(String incidentId, Actor who, Instant at, String attempted, ErrorCode code, String reason,
             String currentStatus) {
+        recordRefusal(incidentId, who, at, attempted, code, reason, currentStatus, Map.of());
+    }
+
+    /** As above, with more facts in the event (the guard, its reason and evidence for a safety refusal). */
+    public void recordRefusal(String incidentId, Actor who, Instant at, String attempted, ErrorCode code, String reason,
+            String currentStatus, Map<String, Object> extra) {
         Map<String, Object> p = new LinkedHashMap<>();
+        p.putAll(extra);
         p.put("incident_id", incidentId);
         p.put("attempted", attempted);
         p.put("refused_with", code.name());

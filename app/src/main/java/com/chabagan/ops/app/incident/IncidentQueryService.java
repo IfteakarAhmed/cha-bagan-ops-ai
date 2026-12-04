@@ -155,6 +155,7 @@ public class IncidentQueryService {
             plan.put("summary", e.payload().path("summary").asText());
             plan.put("proposed_by", e.actor());
             plan.put("proposed_at", e.at());
+            plan.put("ladder", mapper.convertValue(e.payload().get("ladder"), Object.class));
             List<Map<String, Object>> actions = new ArrayList<>();
             for (JsonNode a : e.payload().path("actions")) {
                 String id = a.path("action_id").asText();
@@ -176,6 +177,9 @@ public class IncidentQueryService {
                 }
                 if (Boolean.TRUE.equals(m.get("requires_approval")) && "none required".equals(m.get("approval"))) {
                     m.put("approval", "awaiting");
+                }
+                if (a.path("gate").path("refused_by").isTextual()) {
+                    m.put("approval", "refused by guard " + a.path("gate").path("refused_by").asText());
                 }
                 actions.add(m);
             }
