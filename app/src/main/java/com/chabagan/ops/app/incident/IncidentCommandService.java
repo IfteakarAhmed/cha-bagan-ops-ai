@@ -46,9 +46,11 @@ public class IncidentCommandService implements IncidentCommand {
     private final ObjectMapper mapper;
     private final PlanService plans;
     private final ActionService actions;
+    private final VerificationService verification;
 
     public IncidentCommandService(IncidentLifecycle lifecycle, RoleGuard roles, EventLog events, Clock clock,
-            ObjectMapper mapper, PlanService plans, ActionService actions) {
+            ObjectMapper mapper, PlanService plans, ActionService actions, VerificationService verification) {
+        this.verification = verification;
         this.plans = plans;
         this.actions = actions;
         this.lifecycle = lifecycle;
@@ -123,48 +125,51 @@ public class IncidentCommandService implements IncidentCommand {
 
     // ---------------------------------------------------------------------------------- verification, closure
 
+    /**
+     * R6 re-measure. The platform measures the indicator after the change and decides; {@code recovered} in the body is
+     * accepted but never decides, and a disagreement with the measurement is recorded as evidence.
+     */
     public Map<String, Object> verify(String incidentId, JsonNode body, Actor headers) {
         Fields f = Fields.of(body);
-        boolean recovered = f.bool("recovered");
+        JsonNode rn = body == null ? null : body.get("recovered");
+        if (rn != null && !rn.isNull() && !rn.isBoolean()) {
+            throw Fields.invalid("'recovered' must be true or false when given (it is evidence only; the platform measures)",
+                    "recovered", "boolean");
+        }
+        Boolean claimed = rn != null && rn.isBoolean() ? rn.asBoolean() : null;
         String reason = f.optString("reason");
-        if (!recovered && reason == null) {
-            throw Fields.invalid("A verification that did not recover the indicator needs a 'reason'", "reason",
-                    "non-empty string");
-        }
-        JsonNode indicator = f.optObject("indicator");
         Actor stated = stated(f, headers);
-        Snapshot snap = lifecycle.state(incidentId);
+        lifecycle.state(incidentId);
         Actor who = roles.require(stated, Permission.VERIFY);
-        Instant at = clock.now();
-        Map<String, Object> p = new LinkedHashMap<>();
-        p.put("recovered", recovered);
-        p.put("reason", reason);
-        p.put("indicator", indicator == null ? null : mapper.convertValue(indicator, Object.class));
-        List<Step> steps;
-        if (recovered) {
-            p.put("note", "indicator recovered" + (reason == null ? "" : ": " + reason) + "; closure by a human is next");
-            requireStatus(snap, IncidentStatus.VERIFYING, who, at, "verification");
-            steps = List.of(Step.event(EventTypes.RECOVERY_VERIFIED, p));
-        } else {
-            p.put("note", "indicator did not recover: " + reason + "; back to PLANNING");
-            steps = List.of(Step.of(Trigger.NOT_RECOVERED, EventTypes.VERIFICATION_FAILED, p, reason));
-        }
-        Map<String, Object> out = result(lifecycle.apply(incidentId, who, at, steps));
-        out.put("recovered", recovered);
-        return out;
+        return verification.measure(incidentId, who, claimed, reason, "explicit");
     }
 
     public Map<String, Object> close(String incidentId, JsonNode body, Actor headers) {
         Fields f = Fields.of(body);
         String recovery = f.string("recovery");
-        double budget = f.nonNegative("budget_consumed_percent");
+        JsonNode given = body == null ? null : body.get("budget_consumed_percent");
+        double callerBudget = given == null || given.isNull() ? -1 : f.nonNegative("budget_consumed_percent");
         Actor stated = stated(f, headers);
-        lifecycle.state(incidentId);
+        Snapshot cur = lifecycle.state(incidentId);
+        // A9: the budget the failure took is computed from the stored indicator; a caller's figure is only an override.
+        JsonNode measured = events.latest("indicator:" + cur.datasetId() + ":" + cur.service(), "indicator_computed")
+                .map(e -> e.payload().path("result").path("budget")).orElse(null);
+        boolean haveMeasured = measured != null && measured.path("consumed_fraction").isNumber();
+        if (callerBudget < 0 && !haveMeasured) {
+            throw Fields.invalid("'budget_consumed_percent' is required: no indicator is stored to compute it from",
+                    "budget_consumed_percent", "number >= 0");
+        }
+        double budget = callerBudget >= 0 ? callerBudget : measured.path("consumed_fraction").asDouble() * 100.0;
         Actor who = roles.require(stated, Permission.CLOSE);
         Instant at = clock.now();
         Map<String, Object> p = new LinkedHashMap<>();
         p.put("recovery", recovery);
         p.put("budget_consumed_percent", budget);
+        p.put("budget_source", callerBudget >= 0 ? "caller" : "computed");
+        if (haveMeasured) {
+            p.put("budget_computed_percent", measured.path("consumed_fraction").asDouble() * 100.0);
+            p.put("budget_remaining_percent", measured.path("remaining_fraction").asDouble() * 100.0);
+        }
         p.put("verification_event_id", events.latest(IncidentProjector.stream(incidentId), EventTypes.RECOVERY_VERIFIED)
                 .map(EventLog.Stored::id).orElse(null));
         p.put("closed_by", who.actor());

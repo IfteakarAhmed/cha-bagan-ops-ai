@@ -15,6 +15,7 @@ import com.chabagan.ops.core.attribution.AttributionConfig.Reporter;
 import com.chabagan.ops.core.attribution.AttributionConfig.Scope;
 import com.chabagan.ops.core.attribution.AttributionConfig.StatsFallback;
 import com.chabagan.ops.core.attribution.AttributionConfig.SymptomSeries;
+import com.chabagan.ops.core.attribution.AttributionConfig.UpstreamDown;
 import com.chabagan.ops.core.slo.Durations;
 import java.io.IOException;
 import java.io.Reader;
@@ -117,10 +118,16 @@ final class AttributionConfigLoader {
             }
             fallback = new StatsFallback(strings(f.get("object_log_keys")), symptoms);
         }
+        UpstreamDown upstreamDown = null;
+        if (root.get("upstream_down") != null) {
+            Map<String, Object> u = map(root.get("upstream_down"), "upstream_down");
+            upstreamDown = new UpstreamDown(strings(u.get("failure_modes")), req(u, "mechanism", "upstream_down"),
+                    str(u.get("description")), strings(u.get("object_kinds")));
+        }
         return new AttributionConfig(Durations.parse(str(root.getOrDefault("lookback", "24h"))),
                 (int) num(root, "query_limit", 5_000), (int) num(root, "request_row_limit", 1_000_000), modes, hints, strings(root.get("failure_log_levels")),
                 messageKeys, strings(root.get("span_upstream_keys")), strings(root.get("failure_outcomes")), flagSeries,
-                mechanisms, health, canary, pod, fallback);
+                mechanisms, health, canary, pod, fallback, upstreamDown);
     }
 
     @SuppressWarnings("unchecked")

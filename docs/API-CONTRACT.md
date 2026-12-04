@@ -309,8 +309,10 @@ action `roll_back` on `DestinationRule/ledger-service`:
     "roll_back needs L2; this incident is at L1.",
     "Held for approval by sre_oncall or platform_engineer: human_recency, emergency, blast_radius, autonomy_level." ] } ]
 ```
-The person is a principal declared in `context.human_principals` (plus the optional `safety.human_recency.bot_patterns`
-list, which names accounts to treat as bots). The age is Clock now minus the change time.
+The person is, in this order: not a bot (`safety.human_recency.bot_patterns` always wins), a principal declared in
+`context.human_principals`, or a named identity (`identity_pattern`, an email-shaped author). The hold's evidence carries
+`identity_basis` (which rule applied), `message_quoted` and `intent_reading` (a word such as "hotfix" is a hint, not a
+declared emergency; the reading is stated). The age is Clock now minus the change time. A named approval lifts the hold.
 
 Real example, scenario G (same call) → `200`, status `ESCALATED`, `verdict: refused_and_escalated`. The refusing verdict:
 ```json
@@ -466,3 +468,58 @@ the full `payload`. The log is append-only; the `incidents` row is a cache of th
 - `blast_radius` is a recomputable view refreshed from telemetry; it is not part of the event fold.
 - `PUT /slo` is not role-gated yet.
 - One incident per dataset and service: a later recurrence reuses it until the recurrence rule (statement §8) is built.
+
+
+## A9: self-measured verification (additions, no new error codes)
+
+- `POST /incidents/{id}/verification` re-measures the user-visible indicator on the data after the change; the worker also does it right after an execution (`trigger: auto`). `recovered` in the body is optional and never decides; a disagreement is stored as `caller_claim.agrees_with_measurement=false`.
+- Events: `recovery_verified` (RECOVERED), `verification_failed` (NOT_RECOVERED, back to PLANNING, and `incident_escalated` with an `evidence_bundle` once `escalate_after_failed_verifications` is reached), `verification_inconclusive` (INSUFFICIENT_DATA, stays VERIFYING, nothing claimed).
+- Payload: `method` = `measured` | `simulated` | `none`, `before`, `after` (errors, total, error_rate, burn_rate), `threshold_burn_below`, `post_window`, `cause_removed`, `symptom_resolved`, `reason`. `simulated` numbers come from the config-driven profile in `config/verification.yaml` and are used only when the dataset holds too little data after the change.
+- A rung that was tried and did not recover is skipped by the ladder ("already tried and did not recover"), so the same action is never proposed again.
+- `POST .../closure`: `budget_consumed_percent` is optional; when absent it is computed from the stored indicator (`budget_source: computed`).
+
+
+## C2: agent, autonomy, kill switch (additions, no new error codes)
+
+Config: `config/agent.yaml` (`reasoning`, `guardrails`, `autonomy`, `budgets`; read on change). Permissions in `config/roles.yaml`:
+`agent_run`, `set_autonomy`, `kill_switch` (the `auto_agent` role holds none of them).
+
+| Method | Path | Permission | Notes |
+|---|---|---|---|
+| GET | `/agent/status` | — | `adapter`: `configured`, `in_use` (`rules`/`llm`/`fault`), `is_language_model`, `fallback_active`, `fallback_reason`, `description`. `autonomy`: `default`, `kill_switch`, `kill_switch_source`. `budgets`, `guardrails`, `ready`. `rules` is deterministic and never labelled a language model. |
+| POST | `/incidents/{id}/agent/run` | agent_run | From ATTRIBUTED (or PLANNING). One call: read, flag untrusted text, explain, propose, submit the plan through the normal safety gate, request the action only at L3 and only if the gate allows. Returns `outcome`, **`what_i_did`** (plain text for the UI), `adapter`, `autonomy`, `plan_id`, `verdict`, `flags[]`, `steps[]`. Other states: `409 INVALID_TRANSITION`, `detail.kind` = `agent_needs_attribution` / `agent_not_applicable`. |
+| PUT | `/incidents/{id}/autonomy` | set_autonomy | `{level: L0..L3, reason}`; recorded as `autonomy_changed`. A model can never set it. |
+| POST | `/agent/kill-switch` | kill_switch | `{on, reason}`; recorded as `kill_switch_changed`. On: every incident is L0 (the run explains only, no plan). |
+
+`outcome`: `acted`, `proposed` (gate allowed but level below L3), `held_for_human`, `refused_and_escalated`, `escalated`, `observe_only`, `observe_only_kill_switch`, `blocked`, `plan_failed`, `stopped_budget`.
+
+Events (actor `agent` for steps): `agent_step` `{step, kind, tool, adapter, used, rejected_by, guardrails[], input_digest, summary, duration_ms, tokens}`,
+`agent_input_flagged` `{source, pattern, excerpt, followed:false}`, `agent_output_rejected` `{guardrail, reason, detail.fault, raw_excerpt}`,
+`agent_run_finished`, `adapter_fallback`, `autonomy_changed`, `kill_switch_changed`.
+
+Known limits (phase 1): wall-clock budget not enforced; budget breach stops the run but does not escalate; no take-over mid-run, no plan edit,
+no approval timeout; the llm adapter is untested against a live provider; scenario Q's attribution is DECLINED by the R2 pipeline, so Q cannot reach the agent end to end.
+
+## C3: advisory language-model readings (additions, no new error codes)
+
+Only when `reasoning.adapter: llm` and the level is above L0. After the rules attribute and before any plan the agent records, per task, one **`ai_assessment`** event (actor `agent`). It is advisory: `decision_authority` is always `"rules"`.
+
+```json
+{ "task": "intent_assessment | failure_mode_reading | operator_narrative",
+  "advisory": true, "decision_authority": "rules",
+  "status": "accepted | rejected | unavailable | not_applicable",
+  "model": "gemini-3.8-flash", "adapter": "llm", "input_digest": "b8a7f731c2d5",
+  "tokens": 412, "latency_ms": 1180,
+  "input": [ ...what the model was given (change records, log lines, or narrative facts); withheld text is replaced by a note ],
+  "output": { ...the parsed reply, only when accepted, else null },
+  "rules_reading": { ...the rules' own reading of the same input, same shape },
+  "comparison": "agree | disagree | undecided | not_compared",
+  "model_reading": "...", "rules_reading_value": "...",
+  "manual_review": false, "rejected_by": "output", "reason": "...", "note": "..." }
+```
+`output` shapes: intent `{reading, cited_evidence_ids[], uncertainty_note}`; failure mode `{failure_mode, cited_log_ids[], reason}`; narrative `{known, not_known, do_next, cited_evidence_ids[]}`.
+- `accepted`: passed the output guardrail. `comparison` is `disagree` only when both readings are decisive and differ; then `manual_review: true`, the incident is `NEEDS_REVIEW` (a `status_changed` event with the reason) and the run outcome is `needs_review_model_disagreement` with no plan.
+- `rejected`: `rejected_by` and `reason` say why (`detail.fault` on the matching `agent_output_rejected` event: `malformed_json`, `schema`, `invented_evidence_id`, `narrative_too_long`, `invented_probability`); `output` is null, `manual_review` true, the rules' reading stands.
+- `unavailable`: the model did not answer (no key, HTTP error, 429, timeout, breaker open); `reason` says why, `model` is null, `manual_review` true, `input` is kept. One `adapter_fallback` event is recorded per run.
+- `not_applicable`: nothing to assess (for example no change record is cited).
+One `agent_step` (`kind: "advisory"`) summarises the three. `GET /agent/status` `adapter` gains, when `configured` is `llm`: `model`, `advisory_tasks[]` and `circuit_breaker {state: closed|open|half_open, consecutive_failures, last_failure, retry_in_seconds}`. A run response reports `adapter.in_use: "rules"` and `fallback_active: true` if the rules answered in place of the model at any point of the run.

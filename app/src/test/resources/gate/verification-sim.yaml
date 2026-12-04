@@ -1,0 +1,12 @@
+# Test copy of config/verification.yaml for the lifecycle tests (their actions touch no real object).
+verification:
+  recovered_burn_below: 1.0
+  min_post_action_seconds: 30
+  attempt_context_key: remediation_attempt
+  escalate_after_failed_verifications: 2
+  simulated:
+    enabled: true
+    requires_cause_removed: false
+    actions:
+      roll_back: { residual_error_rate: 0.0002 }
+      circuit_break: { residual_error_rate: 0.05 }

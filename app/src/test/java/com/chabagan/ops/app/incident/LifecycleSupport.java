@@ -64,6 +64,7 @@ final class LifecycleSupport {
     static MvcResult send(MockMvc mvc, String method, String path, Object body, String role) throws Exception {
         var req = method.equals("PATCH")
                 ? org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch(path)
+                : method.equals("PUT") ? org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put(path)
                 : org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post(path);
         req = req.contentType(MediaType.APPLICATION_JSON).content(MAPPER.writeValueAsString(body == null ? Map.of() : body))
                 .header("X-Actor", "tester");
@@ -138,6 +139,11 @@ final class LifecycleSupport {
         a.put("target", "some/object");
         a.put("requires_approval", approval);
         a.put("ladder_level", "roll back");
+        return a;
+    }
+
+    static Map<String, Object> withAction(Map<String, Object> a, String action) {
+        a.put("action", action);
         return a;
     }
 

@@ -37,7 +37,8 @@ public class SafetyConfigService {
             throw new IllegalArgumentException("human_recency.minutes is required");
         }
         var humanRecency = new SafetyConfig.HumanRecency(Duration.ofMinutes(minutes),
-                Yaml.req(hr, "principals_context_key", "human_recency"), Yaml.strings(hr.get("bot_patterns"), "bot_patterns"));
+                Yaml.req(hr, "principals_context_key", "human_recency"), Yaml.strings(hr.get("bot_patterns"), "bot_patterns"),
+                Yaml.str(hr.get("identity_pattern")), Yaml.strings(hr.get("intent_hints"), "intent_hints"));
         var emergency = new SafetyConfig.Emergency(Yaml.str(Yaml.map(s.get("emergency"), "emergency").get("fallback_pattern")));
 
         Map<String, Object> g = Yaml.map(s.get("gitops"), "gitops");

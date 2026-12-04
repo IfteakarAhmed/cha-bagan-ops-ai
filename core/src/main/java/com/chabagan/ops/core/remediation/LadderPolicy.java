@@ -36,6 +36,12 @@ public final class LadderPolicy {
                 continue;
             }
             String why = unmet(r.when(), facts);
+            if (why == null && !r.terminal() && facts.triedRungs() != null && facts.triedRungs().containsKey(r.id())) {
+                // Loop guard (scenario H): a rung that was tried and did not recover is never proposed again.
+                why = "already tried and did not recover: " + facts.triedRungs().get(r.id());
+                out.add(new LadderDecision.Considered(r.id(), r.level(), LadderDecision.SKIPPED, why));
+                continue;
+            }
             if (why == null) {
                 chosen = r;
                 chosenReason = fill(r.chosenBecause(), facts);

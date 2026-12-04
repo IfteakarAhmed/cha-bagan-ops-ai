@@ -337,9 +337,13 @@ class AttributionGoldenTest {
         assertThat(withCaveat).as("scenarios without the distinguishing metric").isPositive();
     }
 
-    /** Host ejection with no revision on the ejecting object stays declined: the fallback never applies to it. */
+    /**
+     * The upstream is down (no ready replica) and its own error log names the field a change touched: the change is
+     * the cause, the ejection metric is its consequence, and the previous value is flagged as rejected by the
+     * upstream too (a roll back to it is not expected to recover). Expected values are read from the fixture itself.
+     */
     @Test
-    void ejectionWithoutAMatchingRevisionStaysDeclined() throws Exception {
+    void anUpstreamThatIsDownIsAttributedToTheChangeItsOwnLogNames() throws Exception {
         int seen = 0;
         for (String fixture : correctedFixtures()) {
             JsonNode f = correctedFixture(fixture);
@@ -347,11 +351,25 @@ class AttributionGoldenTest {
                 continue;
             }
             seen++;
-            JsonNode a = attribute(mvc, replay(mvc, "corrected/" + fixture)).get("attribution");
-            assertThat(a.get("status").asText()).as(a.path("summary").asText()).isEqualTo("DECLINED");
-            assertThat(a.get("cause_kind").isNull()).isTrue();
-            assertThat(texts(a.get("missing_evidence"), "kind")).contains("revision");
-            assertThat(a.get("review_question").asText()).isNotBlank();
+            JsonNode rev = f.get("config_revisions").get(0);
+            String ds = replay(mvc, "corrected/" + fixture);
+            JsonNode view = attribute(mvc, ds);
+            JsonNode a = view.get("attribution");
+            assertThat(a.get("status").asText()).as(a.path("summary").asText()).isEqualTo("ATTRIBUTED");
+            assertThat(a.get("cause_kind").asText()).isEqualTo("CONFIG_CHANGE");
+            assertThat(a.at("/object/kind").asText()).isEqualTo(rev.get("object_kind").asText());
+            assertThat(a.at("/object/name").asText()).isEqualTo(rev.get("object_name").asText());
+            assertThat(a.at("/fields/0/field").asText()).isEqualTo(rev.get("field").asText());
+            assertThat(a.at("/fields/0/previous_value").asText()).isEqualTo(rev.get("previous_value").asText());
+            assertThat(a.at("/fields/0/current_value").asText()).isEqualTo(rev.get("current_value").asText());
+            assertThat(a.at("/change_event/commit_sha").asText()).isEqualTo(rev.get("commit_sha").asText());
+            assertThat(a.get("missing_evidence")).isEmpty();
+            evidenceResolves(jdbc, ds, a.get("evidence"));
+            assertThat(a.get("ruled_out")).as("ejection is a consequence, not the cause").anySatisfy(
+                    ro -> assertThat(ro.get("reason").asText()).contains("consequence"));
+            assertThat(a.get("notes").toString()).as("the previous value is flagged as also rejected")
+                    .contains("restoring the previous value");
+            assertThat(view.get("incident_status").asText()).isEqualTo("ATTRIBUTED");
         }
         assertThat(seen).isPositive();
     }

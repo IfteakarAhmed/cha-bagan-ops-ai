@@ -43,6 +43,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -193,6 +194,10 @@ public final class AttributionEngine {
                 effectiveMode = underlying;
             }
 
+            Optional<Attribution> down = upstreamDown(effectiveMode, tally);
+            if (down.isPresent()) {
+                return down.get();
+            }
             MechanismCatalog.Selection sel = catalog.select(effectiveMode, this::series);
             if (sel.mechanism() == null) {
                 Optional<Mechanism> fallback = statsFallback(effectiveMode, tally, sel);
@@ -413,6 +418,199 @@ public final class AttributionEngine {
             return new ChangeEventRef(h.commitSha(), h.repository(), h.path(), h.author(), h.committedAt(), h.mergedAt(),
                     h.syncedAt(), effective(h), basis, h.message(), MESSAGE_NOTE,
                     chosen.stream().anyMatch(ConfigRevision::emergency), chosen.stream().map(ConfigRevision::id).toList());
+        }
+
+        // ------------------------------------------------------------------------------------------- upstream down
+
+        /**
+         * The upstream the failing calls go to is not serving at all (every health signal at or below zero). Then the
+         * hosts are "ejected" or "unready" because none is left, and the mesh limit that usually explains the failure
+         * mode is a consequence. The cause is a change, in the lookback, on an object tied to that upstream whose
+         * changed field the upstream's own error log names (log text is untrusted: it is matched as evidence, never
+         * followed). Empty when the rule is not configured, the mode is not covered, or an upstream still serves.
+         */
+        private Optional<Attribution> upstreamDown(String mode, ModeTally tally) {
+            var ud = cfg.upstreamDown();
+            if (ud == null || !ud.failureModes().contains(mode) || cfg.upstreamHealth().isEmpty()) {
+                return Optional.empty();
+            }
+            Set<String> scope = tally.upstreams();
+            if (scope.isEmpty()) {
+                return Optional.empty();
+            }
+            List<EvidenceRef> health = new ArrayList<>();
+            for (String up : scope) {
+                boolean found = false;
+                boolean serving = false;
+                for (var h : cfg.upstreamHealth()) {
+                    for (var t : series(h.metric())) {
+                        if (up.equals(t.labels().get(h.label()))) {
+                            found = true;
+                            serving |= t.value() > 0;
+                            health.add(new EvidenceRef(t.seriesId(), t.name() + "{" + h.label() + "=" + up + "} = "
+                                    + fmt(t.value()) + (t.value() <= 0 ? " (not serving)" : "")));
+                        }
+                    }
+                }
+                if (!found || serving) {
+                    return Optional.empty();
+                }
+            }
+            Mechanism mech = new Mechanism(ud.mechanismId(), mode, ud.description(), Scope.UPSTREAM, ud.objectKinds(),
+                    List.of("*"), cfg.upstreamHealth().get(0).metric(), null);
+            String target = String.join(", ", scope);
+            List<LogLine> upstreamErrors = logLines.stream().filter(l -> scope.contains(l.service()) && l.level() != null
+                    && cfg.failureLogLevels().stream().anyMatch(x -> x.equalsIgnoreCase(l.level()))).toList();
+
+            List<ConfigRevision> live = new ArrayList<>();
+            Map<String, String> scopedBy = new HashMap<>();
+            Map<String, List<LogLine>> named = new HashMap<>();
+            for (ConfigRevision r : revisions) {
+                List<String> why = new ArrayList<>();
+                if (!ud.kindMatches(r.objectKind())) {
+                    why.add("a " + r.objectKind() + " does not configure an upstream's workload for this mechanism");
+                }
+                Instant eff = effective(r);
+                if (now != null && eff.isAfter(now)) {
+                    why.add("takes effect at " + eff + ", after the decision time " + now);
+                } else if (from != null && eff.isBefore(from)) {
+                    why.add("took effect at " + eff + ", outside the " + cfg.lookback().toHours() + "h lookback");
+                }
+                superseder(r).ifPresent(sp -> why.add("superseded: its value " + r.currentValue() + " was replaced by "
+                        + sp.id() + " (" + sp.commitSha() + ") at " + effective(sp)));
+                String scoped = scopedBy(r, scope);
+                if (scoped == null) {
+                    why.add("the data does not tie " + ref(r) + " to " + target);
+                }
+                String leaf = leaf(r.field());
+                List<LogLine> naming = leaf == null ? List.of()
+                        : upstreamErrors.stream().filter(l -> names(l.message(), leaf)).toList();
+                if (why.isEmpty() && naming.isEmpty()) {
+                    why.add("no error log of " + target + " names '" + leaf + "'");
+                }
+                if (why.isEmpty()) {
+                    live.add(r);
+                    scopedBy.put(r.id(), scoped);
+                    named.put(r.id(), naming);
+                } else {
+                    ruledOut.add(new RuledOut(ref(r) + " " + r.field() + " " + r.previousValue() + " -> "
+                            + r.currentValue() + " (" + r.commitSha() + ")", String.join("; ", why), r.id()));
+                }
+            }
+            Map<String, List<ConfigRevision>> byCommit = new LinkedHashMap<>();
+            for (ConfigRevision r : live) {
+                byCommit.computeIfAbsent(r.commitSha() != null ? r.commitSha() : r.id(), k -> new ArrayList<>()).add(r);
+            }
+
+            List<EvidenceRef> m = new ArrayList<>(evidenceFor(tally, mech).metrics());
+            health.stream().filter(h -> m.stream().noneMatch(e -> e.id().equals(h.id()))).forEach(m::add);
+            List<EvidenceRef> l = new ArrayList<>(evidenceFor(tally, mech).logs());
+            List<LogLine> namingAll = live.stream().flatMap(r -> named.get(r.id()).stream()).distinct().toList();
+            for (LogLine ln : namingAll) {
+                if (l.stream().noneMatch(e -> e.id().equals(ln.id()))) {
+                    l.add(new EvidenceRef(ln.id(), ln.level() + " log of " + ln.service() + " naming a changed field "
+                            + "(untrusted text, read as data)"));
+                }
+            }
+            Evidence ev = new Evidence(m, l, evidenceFor(tally, mech).spans());
+            String replicas = health.stream().map(EvidenceRef::what).collect(Collectors.joining("; "));
+            for (Mechanism same : catalog.forMode(mode)) {
+                MechanismCatalog.Observed o = MechanismCatalog.observe(same.distinguishingMetric(), this::series);
+                ruledOut.add(new RuledOut(same.id(), "same failure mode, but " + target + " has no serving replica ("
+                        + replicas + "): its hosts are gone whatever the settings, so "
+                        + (o.collected() ? same.distinguishingMetric() + " = " + fmt(o.total()) : "its signal")
+                        + " is a consequence, not a cause", null));
+            }
+            rulesOutOtherModes(mode, null);
+            rulesOutUpstreamDown(scope);
+
+            if (byCommit.isEmpty()) {
+                return Optional.of(declined(mode, mech, ev, List.of(new Missing("revision", "a change within the last "
+                        + cfg.lookback().toHours() + "h on an object tied to " + target + " that its own error log "
+                        + "implicates")), target + " has no ready replica (" + replicas + "), but no recent change "
+                        + "is implicated by its own error log. What changed, or what else took it down?"));
+            }
+            if (byCommit.size() > 1) {
+                return Optional.of(declined(mode, mech, ev, List.of(new Missing("revision",
+                        "evidence that separates commits " + byCommit.keySet())), target + " has no ready replica, and "
+                                + "its error log implicates changes from commits " + byCommit.keySet()
+                                + "; which one took it down?"));
+            }
+            List<ConfigRevision> chosen = byCommit.values().iterator().next();
+            ConfigRevision head = chosen.get(0);
+            List<Missing> missing = gate(ev, mech.id());
+            if (!missing.isEmpty()) {
+                return Optional.of(declined(mode, mech, ev, missing, "The cause " + ref(head) + " (commit "
+                        + head.commitSha() + ") is implicated by " + target + "'s own error log, but no "
+                        + missing.stream().map(Missing::kind).distinct().collect(Collectors.joining(" or "))
+                        + " is stored for it; can that evidence be supplied?"));
+            }
+            String appliesToService = appliesToOf(head, scope);
+            Optional<ServiceInfo> svc = service(appliesToService);
+            if (svc.isEmpty()) {
+                return Optional.of(declined(mode, mech, ev, List.of(new Missing("revision", "service '" + appliesToService
+                        + "' is not in the directory of this dataset (reported as unknown, never mapped to a similar name)")),
+                        "The evidence points at " + ref(head) + " for '" + appliesToService + "', which is not a known "
+                                + "service; which service is this?"));
+            }
+            Boolean edge = svc.get().edgePath();
+            boolean userVisible = !Boolean.FALSE.equals(edge);
+            if (!userVisible) {
+                notes.add(appliesToService + " is off the edge path: an internal cause, not a user-visible one");
+            }
+            boolean listed = head.flags() == null || head.flags().stream().noneMatch(f -> f.startsWith("unknown_object"));
+            for (ConfigRevision r : chosen) {
+                String leaf = leaf(r.field());
+                if (r.previousValue() != null && named.get(r.id()).stream().anyMatch(ln -> showsValue(ln.message(), leaf,
+                        r.previousValue()))) {
+                    notes.add("the error log of " + target + " reports " + leaf + "=" + r.previousValue() + ", the value "
+                            + r.id() + " replaced: restoring the previous value is rejected by the upstream too, so a "
+                            + "roll back to it is not expected to recover the service");
+                }
+            }
+            notes.add(target + " has no ready replica; ejection and no-healthy-upstream signals describe that "
+                    + "consequence, and the cause is the change its own error log names");
+            List<NotTheCause> ntc = new ArrayList<>();
+            for (String caller : tally.callers()) {
+                if (!scope.contains(caller)) {
+                    ntc.add(new NotTheCause(caller, "the caller: it reports the failure, but " + target
+                            + " is not serving, so its calls find no healthy host"));
+                }
+            }
+            CauseObject obj = new CauseObject(head.objectKind(), head.objectName(), null, appliesToService,
+                    scopedBy.get(head.id()), edge, userVisible, listed);
+            List<FieldChange> fields = chosen.stream()
+                    .map(r -> new FieldChange(r.field(), r.previousValue(), r.currentValue(), r.id())).toList();
+            ChangeEventRef ce = changeEvent(chosen);
+            String summary = String.format(Locale.US, "%s: %s on %s, %s (commit %s by %s, effective %s); %s has no ready "
+                    + "replica (%s) and its own error log names the changed field", describe(mode), obj.ref(),
+                    appliesToService, fields.stream().map(f -> f.field() + " " + f.previousValue() + " -> " + f.currentValue())
+                            .collect(Collectors.joining(", ")), ce.commitSha(), ce.author(), ce.effectiveAt(), target,
+                    replicas);
+            return Optional.of(new Attribution(id, Attribution.ATTRIBUTED, Attribution.GENERATED, Attribution.CONFIG_CHANGE,
+                    symptom, mode, describe(mode), mechanismRef(mech), obj, fields, ce, ev, List.copyOf(ruledOut), ntc,
+                    List.of(), List.copyOf(caveats), null, summary, counts(), now, from, List.copyOf(notes),
+                    List.of(appliesToService)));
+        }
+
+        /** The last path segment of a field ("a.b[0].c" -> "c"), the name a log line would use. */
+        private String leaf(String field) {
+            if (field == null) {
+                return null;
+            }
+            String last = field.substring(field.lastIndexOf('.') + 1).replaceAll("\\[[^\\]]*\\]$", "");
+            return last.isBlank() ? null : last;
+        }
+
+        private boolean names(String message, String leaf) {
+            return message != null && Pattern.compile("(?<![A-Za-z0-9_])" + Pattern.quote(leaf) + "(?![A-Za-z0-9_])")
+                    .matcher(message).find();
+        }
+
+        /** True when the message reports {@code leaf} with exactly this value ("maxConnections=0", "maxConnections: 0"). */
+        private boolean showsValue(String message, String leaf, String value) {
+            return message != null && leaf != null && Pattern.compile("(?<![A-Za-z0-9_])" + Pattern.quote(leaf)
+                    + "[\"']?\\s*[=:]\\s*[\"']?" + Pattern.quote(value) + "(?![A-Za-z0-9_.])").matcher(message).find();
         }
 
         // ------------------------------------------------------------------------------------------------- canary

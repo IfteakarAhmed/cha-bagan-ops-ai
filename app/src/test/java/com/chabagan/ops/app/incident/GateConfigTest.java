@@ -113,7 +113,8 @@ class GateConfigTest {
 
     @Test
     void aBotPatternMeansTheAuthorIsNeverTreatedAsHuman() throws Exception {
-        write(SAFETY, originalSafety.replace("bot_patterns: []", "bot_patterns: ['@kolapata\\.example$']"));
+        assertThat(originalSafety).contains("  bot_patterns:\n");
+        write(SAFETY, originalSafety.replace("  bot_patterns:\n", "  bot_patterns:\n    - '@kolapata\\.example$'\n"));
         assertThat(outcome(planForF(), "human_recency")).isEqualTo("PASS");
     }
 

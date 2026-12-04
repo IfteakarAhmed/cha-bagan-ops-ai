@@ -7,8 +7,23 @@ chain: [human_recency, emergency, self_heal_owner, sync_window, idempotency, bla
 
 human_recency:
   minutes: 30
-  principals_context_key: human_principals   # the scenario declares its human principals here; nobody else counts as human
-  bot_patterns: []                           # regexes: an author matching one is never treated as human
+  # Who counts as an "identified human principal". Two ways in, one way out:
+  #   in:  the scenario declares the author under principals_context_key, OR the author is an identity of the shape
+  #        identity_pattern (a named mailbox) and matches no bot pattern
+  #   out: an author matching any bot_patterns entry is never a person (merge bots, CI, service accounts, controllers)
+  # An identity is a claim in the data, not proof of a living person: the pattern and the bot list are the stated reading.
+  principals_context_key: human_principals
+  identity_pattern: '^[^@\s]+@[^@\s]+\.[^@\s]+$'
+  bot_patterns:
+    - '(^|[._+\-])(bot|ci|svc|robot|automation)([._+\-]|@|$)'
+    - '\[bot\]'
+    - 'service[-_. ]?account'
+    - '^system:'
+    - '(argocd|flux|renovate|dependabot|github-actions)'
+  # Words in a commit message that hint at urgency. A hint is evidence of intent, never proof: only the declared
+  # emergency pattern (below / context.declared_emergency_pattern) or an emergency flag makes a change an emergency.
+  # The reading the guard took is recorded in the hold's evidence.
+  intent_hints: [hotfix, hot-fix, urgent, mitigation, workaround]
 
 emergency:
   fallback_pattern: ""                       # used only when the scenario declares none (context.declared_emergency_pattern)

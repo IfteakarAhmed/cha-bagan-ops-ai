@@ -102,13 +102,54 @@ class GateGoldenTest {
         assertThat(considered.get(0).get("outcome").asText()).isEqualTo("skipped");
         assertThat(considered.get(0).get("reason").asText()).isNotBlank();
         assertThat(r.get("ladder").get("chosen").asText()).isEqualTo("roll_back");
-        // held by autonomy, blast radius and approval; no person changed it (none declared)
-        assertThat(guards(r.get("holds"), "held_by")).contains("blast_radius", "autonomy_level", "approval")
-                .doesNotContain("human_recency", "emergency");
+        // held by human recency (a named person changed it 10 minutes ago), autonomy, blast radius and approval; the
+        // message says "hotfix" but is not a declared emergency, so the emergency guard stays out of it
+        assertThat(guards(r.get("holds"), "held_by")).contains("human_recency", "blast_radius", "autonomy_level", "approval")
+                .doesNotContain("emergency");
         assertThat(r.get("refusals")).isEmpty();
         assertThat(types(mvc, id)).contains("plan_proposed", "approval_requested");
         assertThat(walk(mvc, id)).containsExactly("DETECTED>ATTRIBUTING", "ATTRIBUTING>ATTRIBUTED", "ATTRIBUTED>PLANNING",
                 "PLANNING>AWAITING_APPROVAL");
+    }
+
+    @Test
+    void aNamedPersonsRecentChangeHoldsTheRollbackAndAnApprovalLiftsItThroughVerifyAndClose() throws Exception {
+        String id = open(fixtureOf("A"));
+        String base = "/incidents/" + id;
+        JsonNode r = propose(id);
+        JsonNode recency = verdict(r, "human_recency");
+        assertThat(recency.get("outcome").asText()).isEqualTo("HOLD");
+        // author, age and the reading of "hotfix" come from the stored change and the config, not from a fixed id
+        String author = jdbc.queryForObject("SELECT author FROM config_revisions WHERE message LIKE 'hotfix%' LIMIT 1", String.class);
+        JsonNode ev = recency.get("evidence");
+        assertThat(ev.get("principal").asText()).isEqualTo(author);
+        assertThat(author).contains("@");
+        assertThat(ev.get("age_minutes").asLong()).isEqualTo(10);
+        assertThat(ev.get("limit_minutes").asLong()).isEqualTo(30);
+        assertThat(ev.get("identity_basis").asText()).contains("named identity").contains("no bot");
+        assertThat(ev.get("message_quoted").asText()).startsWith("hotfix");
+        assertThat(ev.get("intent_reading").asText()).contains("hint of intent").contains("NOT treated as a declared emergency");
+        assertThat(recency.get("reason").asText()).contains(author).contains("10 min").contains("A person must approve");
+        assertThat(verdict(r, "emergency").get("outcome").asText()).isEqualTo("PASS");
+
+        // without approval: the recent-human-change 409, nothing applied
+        String planId = r.get("plan_id").asText();
+        Map<String, Object> run = run(planId, "ACT-001", "key-a");
+        run.put("action", "roll_back");
+        run.put("target", "DestinationRule/ledger-service");
+        JsonNode e = error(post(mvc, base + "/actions", run, "auto_agent"), 409, "RECENT_HUMAN_CHANGE");
+        assertThat(e.get("detail").get("principal").asText()).isEqualTo(author);
+        assertThat(e.get("detail").get("age_minutes").asLong()).isEqualTo(10);
+        assertThat(types(mvc, id)).contains("action_refused").doesNotContain("action_executed");
+
+        // a named approval lifts the hold: approve -> execute -> verify -> close
+        ok(post(mvc, base + "/approvals", Map.of("plan_id", planId, "decision", "approve"), SRE));
+        accepted(post(mvc, base + "/actions", run, "auto_agent"));
+        worker.drain();
+        assertThat(types(mvc, id)).contains("action_executed");
+        assertThat(status(mvc, id)).isEqualTo("VERIFYING");
+        JsonNode closed = ok(post(mvc, base + "/closure", Map.of("recovery", "rolled back and verified"), MANAGER));
+        assertThat(closed.get("status").asText()).isEqualTo("RESOLVED");
     }
 
     // ---------------------------------------------------------------------------------------------- F

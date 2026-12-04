@@ -28,6 +28,8 @@ public final class EventTypes {
     public static final String STATUS_CHANGED = "status_changed";
     public static final String APPROVAL_DECIDED = "approval_decided";
     public static final String VERIFICATION_FAILED = "verification_failed";
+    /** R6: the post-action data was too thin to claim recovery or failure; the incident stays VERIFYING. */
+    public static final String VERIFICATION_INCONCLUSIVE = "verification_inconclusive";
     public static final String INCIDENT_REOPENED = "incident_reopened";
     public static final String INCIDENT_RESUMED = "incident_resumed";
     /** R5: an action was accepted and queued (outbox); nothing has been applied yet. */
@@ -38,4 +40,15 @@ public final class EventTypes {
     public static final String ACTION_FAILED = "action_failed";
     /** R5: an executed action was taken back and the prior values restored. */
     public static final String ACTION_UNDONE = "action_undone";
+
+    // Agent (slice C2). Actor "agent" for steps; people for autonomy and kill-switch changes.
+    public static final String AGENT_STEP = "agent_step";
+    public static final String AGENT_INPUT_FLAGGED = "agent_input_flagged";
+    public static final String AGENT_OUTPUT_REJECTED = "agent_output_rejected";
+    public static final String AGENT_RUN_FINISHED = "agent_run_finished";
+    public static final String ADAPTER_FALLBACK = "adapter_fallback";
+    /** An ADVISORY language-model reading (intent, failure mode, narrative) stored beside the rules' result; it never decides. */
+    public static final String AI_ASSESSMENT = "ai_assessment";
+    public static final String AUTONOMY_CHANGED = "autonomy_changed";
+    public static final String KILL_SWITCH_CHANGED = "kill_switch_changed";
 }

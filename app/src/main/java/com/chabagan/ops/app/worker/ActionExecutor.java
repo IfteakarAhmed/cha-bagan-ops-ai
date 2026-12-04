@@ -2,6 +2,7 @@ package com.chabagan.ops.app.worker;
 
 import com.chabagan.ops.app.incident.ExecutionGate;
 import com.chabagan.ops.app.incident.IncidentLifecycle;
+import com.chabagan.ops.app.incident.VerificationService;
 import com.chabagan.ops.app.incident.IncidentLifecycle.Step;
 import com.chabagan.ops.app.remediation.CauseFieldsReader;
 import com.chabagan.ops.app.remediation.RemediationSelector;
@@ -76,6 +77,8 @@ public class ActionExecutor {
     private final Clock clock;
     private final StoreHealth health;
     private final WorkerFaults faults;
+    private final VerificationService verification;
+    private final boolean autoVerify;
     private final TransactionTemplate tx;
     private final String workerId = "worker-" + UUID.randomUUID().toString().substring(0, 8);
     private final int leaseSeconds;
@@ -84,7 +87,7 @@ public class ActionExecutor {
 
     public ActionExecutor(OutboxRepository outbox, EventLog events, IncidentLifecycle lifecycle, IncidentRepository incidents,
             RemediationSelector remediation, CauseFieldsReader causes, ExecutionGate gate, Clock clock, StoreHealth health,
-            WorkerFaults faults, PlatformTransactionManager tm, @Value("${ops.worker.lease-seconds:30}") int leaseSeconds,
+            WorkerFaults faults, VerificationService verification, PlatformTransactionManager tm, @Value("${ops.verification.auto:true}") boolean autoVerify, @Value("${ops.worker.lease-seconds:30}") int leaseSeconds,
             @Value("${ops.worker.max-attempts:3}") int maxAttempts, @Value("${ops.worker.retry-backoff-seconds:2}") int backoffSeconds) {
         this.outbox = outbox;
         this.events = events;
@@ -96,6 +99,8 @@ public class ActionExecutor {
         this.clock = clock;
         this.health = health;
         this.faults = faults;
+        this.verification = verification;
+        this.autoVerify = autoVerify;
         this.tx = new TransactionTemplate(tm);
         this.leaseSeconds = leaseSeconds;
         this.maxAttempts = maxAttempts;
@@ -248,6 +253,9 @@ public class ActionExecutor {
         done.put("note", "action " + actionId + " (" + action + " on " + target + ") executed for " + requester.actor()
                 + (approver == null ? "" : ", approved by " + approver) + ": " + summary(outcome));
         finalizeRow(row, requester, plan, done, true);
+        if (autoVerify && lifecycle.state(row.incidentId()).status() == IncidentStatus.VERIFYING) {
+            verification.autoVerify(row.incidentId());      // R6: the platform re-measures; nobody has to vouch for the recovery
+        }
     }
 
     // -------------------------------------------------------------------------------------------------- undo
