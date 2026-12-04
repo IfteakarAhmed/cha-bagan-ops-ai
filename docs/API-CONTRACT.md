@@ -499,3 +499,27 @@ Events (actor `agent` for steps): `agent_step` `{step, kind, tool, adapter, used
 
 Known limits (phase 1): wall-clock budget not enforced; budget breach stops the run but does not escalate; no take-over mid-run, no plan edit,
 no approval timeout; the llm adapter is untested against a live provider; scenario Q's attribution is DECLINED by the R2 pipeline, so Q cannot reach the agent end to end.
+
+## C3: advisory language-model readings (additions, no new error codes)
+
+Only when `reasoning.adapter: llm` and the level is above L0. After the rules attribute and before any plan the agent records, per task, one **`ai_assessment`** event (actor `agent`). It is advisory: `decision_authority` is always `"rules"`.
+
+```json
+{ "task": "intent_assessment | failure_mode_reading | operator_narrative",
+  "advisory": true, "decision_authority": "rules",
+  "status": "accepted | rejected | unavailable | not_applicable",
+  "model": "gemini-3.8-flash", "adapter": "llm", "input_digest": "b8a7f731c2d5",
+  "tokens": 412, "latency_ms": 1180,
+  "input": [ ...what the model was given (change records, log lines, or narrative facts); withheld text is replaced by a note ],
+  "output": { ...the parsed reply, only when accepted, else null },
+  "rules_reading": { ...the rules' own reading of the same input, same shape },
+  "comparison": "agree | disagree | undecided | not_compared",
+  "model_reading": "...", "rules_reading_value": "...",
+  "manual_review": false, "rejected_by": "output", "reason": "...", "note": "..." }
+```
+`output` shapes: intent `{reading, cited_evidence_ids[], uncertainty_note}`; failure mode `{failure_mode, cited_log_ids[], reason}`; narrative `{known, not_known, do_next, cited_evidence_ids[]}`.
+- `accepted`: passed the output guardrail. `comparison` is `disagree` only when both readings are decisive and differ; then `manual_review: true`, the incident is `NEEDS_REVIEW` (a `status_changed` event with the reason) and the run outcome is `needs_review_model_disagreement` with no plan.
+- `rejected`: `rejected_by` and `reason` say why (`detail.fault` on the matching `agent_output_rejected` event: `malformed_json`, `schema`, `invented_evidence_id`, `narrative_too_long`, `invented_probability`); `output` is null, `manual_review` true, the rules' reading stands.
+- `unavailable`: the model did not answer (no key, HTTP error, 429, timeout, breaker open); `reason` says why, `model` is null, `manual_review` true, `input` is kept. One `adapter_fallback` event is recorded per run.
+- `not_applicable`: nothing to assess (for example no change record is cited).
+One `agent_step` (`kind: "advisory"`) summarises the three. `GET /agent/status` `adapter` gains, when `configured` is `llm`: `model`, `advisory_tasks[]` and `circuit_breaker {state: closed|open|half_open, consecutive_failures, last_failure, retry_in_seconds}`. A run response reports `adapter.in_use: "rules"` and `fallback_active: true` if the rules answered in place of the model at any point of the run.

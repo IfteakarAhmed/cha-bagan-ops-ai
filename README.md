@@ -7,7 +7,8 @@ the fix when a safety rule says a person must decide**, applies it through a que
 indicator recovered, and only then lets a human close the incident. Every decision is an append-only history event.
 
 > **Read this first.** The input is the organizers' fixtures replayed into Postgres, not live telemetry. Attribution is
-> deterministic rules. The default reasoner is `rules`: **no language model answers in the default setup.** The fix is
+> deterministic rules. The default reasoner is `rules`: **no language model answers in the default setup.** A language model
+> can be switched on (`adapter: llm`, key from `LLM_API_KEY`) for three advisory readings that never decide; see [AI approach](#ai-approach). The fix is
 > executed against a simulated cluster. Scenario A's "recovered" numbers are a labelled simulated profile, because the
 > fixture has no data after the change. The operator console (`frontend/`) is real but covers the incident flow only. See [Known limitations](#known-limitations)
 > and the claim-by-claim table in [docs/RULES-OF-EVIDENCE.md](docs/RULES-OF-EVIDENCE.md).
@@ -154,6 +155,26 @@ Reading used: the **corrected** fixtures (`fixtures/corrected/`, statement Secti
 attribution, impact and the gate, and execution tests (replay, parallel keys, killed worker, fail-closed). I did not re-run the suite while writing these docs; run it before relying on a pass.
 Not written: a chaos test of Collector/LLM outages, a regenerated-seed run (`tools/make_fixtures.py --seed 7`), contract tests per port.
 
+## AI approach
+
+**Model.** Any OpenAI-compatible chat-completions endpoint; configured for Google Gemini (`base_url https://generativelanguage.googleapis.com/v1beta/openai/`, model `gemini-3.8-flash`, temperature 0, 15 s timeout) in `config/agent.yaml`. The key is read only from the environment variable `LLM_API_KEY`; it is in no file of the repository. Default is `adapter: rules`: no model, no network. Status: **implemented and tested against a stub HTTP server; not yet run against the live provider** (see [docs/RULES-OF-EVIDENCE.md](docs/RULES-OF-EVIDENCE.md)).
+
+**Three tasks** (only with `adapter: llm`, once per agent run, after the rules have attributed the cause and before any plan):
+
+| Task | Input to the model | Output (JSON schema, enforced in code) |
+|---|---|---|
+| `intent_assessment` | the cited change records: commit message, author, minutes before decision, field, previous and current value | `{reading: deliberate_mitigation / probable_mistake / unclear, cited_evidence_ids[], uncertainty_note}` |
+| `failure_mode_reading` | up to 12 failing proxy log lines, as raw text. **The structured response flag is not sent.** | `{failure_mode: UO UC UT UH URX RL / unclear, cited_log_ids[], reason}` |
+| `operator_narrative` | the attribution summary and the ladder's choice | `{known, not_known, do_next, cited_evidence_ids[]}`, at most 120 words, no stated probability |
+
+**Where the rules decide.** The model's reply is *advisory*. It is stored as an `ai_assessment` event (model name, input digest, output, latency, tokens) **beside the rules' own reading** of the same input, and it never changes a decision, a plan, an autonomy level or an approval. The ladder picks the action; the safety chain gates it; both run exactly as without a model. The guardrails are code in `core/agent` (`Advisory`, `JsonShape`, `Guardrails`): the reply must parse, match its JSON schema, and cite only ids that exist in the store (log ids must be lines the model was shown), else it is rejected and an `agent_output_rejected` event is recorded. Text from commits and logs is sent inside `<untrusted>` tags, and a line that trips an injection pattern is withheld from the model. Only one consequence exists: if the model and the rules both hold a decisive reading and they differ (for example `probable_mistake` against `deliberate_mitigation`), the incident is flagged `NEEDS_REVIEW` with both readings on the record, and the agent proposes no plan. `unclear` on either side is not a disagreement.
+
+**When the model is unavailable.** A circuit breaker wraps the one outbound adapter: 3 consecutive failures, timeouts or HTTP 429/5xx open it for 60 s (calls then make no network request), then one trial call is let through. On any failure the rules reasoner answers, an `adapter_fallback` event is recorded, each advisory record is stored with `status: unavailable`, `manual_review: true` and the original input kept, and `GET /agent/status` shows the breaker. With no key at all the same fallback applies. Nothing crashes and nothing is invented.
+
+**Observed limitations, and how they are handled.** (1) The rules can only read intent as `deliberate_mitigation` (a declared emergency or a hint word such as "hotfix") or `unclear`; they never say `probable_mistake`. So a disagreement can only arise when the model calls a hint-word change a mistake; a model that merely says `unclear` never flags anything. This is deliberate (nothing in the data proves a mistake) and is configuration (`advisory.intent_hints`). (2) In a dry run against a local stand-in, the plan summary showed the stand-in's rationale text in place of the ladder's. That is existing behaviour of the explain/propose step: an accepted model rationale replaces the *wording* of the plan summary, while the action and target always come from the ladder and are checked by the tool guardrail. (3) No limitation of a real model has been observed yet, because no live run has been recorded.
+
+**Event shapes** for the console are in [docs/API-CONTRACT.md](docs/API-CONTRACT.md) ("C3: advisory language-model readings"). `scripts/live-llm-run.sh` runs scenario A once with the model and prints the real events.
+
 ## Known limitations
 
 - **The operator console covers the incident flow, not the agent.** It has no screens for `POST /incidents/{id}/agent/run`, `PUT /incidents/{id}/autonomy`, the kill switch (`/agent/kill-switch`), action undo, plan editing, a trajectory replay or a calibration page; use the API for those. Some panels are labelled `mock` even against the real API: the dashboard's worker, outbox-queue and action counters have no endpoint behind them. The header's AI indicator reads `checks.ai` from `/readyz`, which the API does not report, so it shows unknown. Plain `npm run dev` is **mock mode** (see Run).
@@ -161,7 +182,7 @@ Not written: a chaos test of Collector/LLM outages, a regenerated-seed run (`too
 - **Attribution is rules** (`config/attribution.yaml`), and the operator wording is templates. Where the evidence is thin it declines (`NEEDS_REVIEW`) rather than guesses. Scenario **H** and **Q** are declined by attribution in this build (observed for H), so the no-loop and injection-end-to-end demos cannot run from the fixtures; injection handling is tested on a planted attributed dataset.
 - **Remediation is simulated** (`app/.../remediation/SimulatedClusterRemediation.java`, Postgres tables `sim_objects`, `sim_changes`). No GitOps, no git-PR adapter, no saga compensation.
 - **Verification in scenario A is simulated**: the fixture holds no requests after the change, so the labelled profile in `config/verification.yaml` supplies burn 0.2×. The measured path exists and is unit-tested in `core/`, but no fixture in the demo path exercises it end to end.
-- **Default reasoner is `rules`.** The `llm` adapter (OpenAI-compatible HTTP) exists in `ReasonerSelector` but has **never been run against a live provider**; with no key it falls back to `rules` and says so on `GET /agent/status`. Only `LLM_API_KEY` from `.env.example` is read; the other `LLM_*` variables there are unused (provider, model and URL come from `config/agent.yaml`).
+- **Default reasoner is `rules`.** The `llm` adapter (OpenAI-compatible HTTP, three advisory tasks, circuit breaker) is tested against a stub server but has **never been run against a live provider**; with no key it falls back to `rules` and says so on `GET /agent/status`. Only `LLM_API_KEY` from `.env.example` is read; the other `LLM_*` variables there are unused (provider, model and URL come from `config/agent.yaml`).
 - **Single API instance, single worker.** Multi-instance (R17), two API instances behind nginx, and killing one mid-incident are not done. `SKIP LOCKED` and leases are implemented and tested with simulated workers inside one JVM, not shown across processes.
 - **Not built:** R7 (own telemetry), R8 (72 h evaluator, OpenSLO export), R9–R10 live correlation and the advanced scenarios I–P, R11–R12 saga and git remediation, R13, R14 (calibration, learning), approval timeout, plan editing, mid-run take-over, wall-clock agent budget (see `docs/API-CONTRACT.md` §8 and "C2").
 - **Gaps in the contract:** `PUT /slo` is not role-gated; there is no authentication (roles come from a header); severity is not recomputed after a human correction; one incident per dataset and service.

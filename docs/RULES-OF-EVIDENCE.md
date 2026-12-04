@@ -10,7 +10,7 @@ What each claim about this platform rests on. Status is exactly one of:
 | **proposed** | Designed or planned, not built, or built but never run in the way the claim implies. |
 
 Written from the code and from running scenarios A-H against the API (see "Measured results" at the end). Paths are relative to the repository root.
-`./mvnw verify` was green at commit `0d60efb` (298 tests, 0 failures, ArchUnit included).
+`./mvnw verify` was green at commit `c1830b4` (0 failures, ArchUnit included); this file was last updated after that commit.
 
 ## Inputs and environment
 
@@ -52,14 +52,17 @@ Written from the code and from running scenarios A-H against the API (see "Measu
 | Claim | Status | Where in code |
 |---|---|---|
 | **The default reasoner is `rules`. No language model answers in the default configuration.** `GET /agent/status` reports `is_language_model: false`. | implemented | `config/agent.yaml` (`reasoning.adapter: rules`), `app/.../agent/RulesReasoner.java`, `AgentApiTest.statusReportsTheAdapterReallyInUse…` |
-| An `llm` adapter (OpenAI-compatible `chat/completions` over HTTP, key from `LLM_API_KEY`) exists in code. | implemented | `app/.../agent/ReasonerSelector.java` (`LlmReasoner`) |
-| The `llm` adapter has **never been run against a live provider**. Only the no-key fallback to `rules` is tested. | proposed | `AgentAdapterTest` (fallback only) |
-| An LLM improved, ranked or wrote any result shown in the demo. | proposed | nothing in the demo path calls a model |
+| An `llm` adapter (OpenAI-compatible `chat/completions` over HTTP, key only from `LLM_API_KEY`, temperature 0, 15 s timeout) exists and is configured for Gemini (`gemini-3.8-flash`). | implemented | `app/.../agent/LlmReasoner.java`, `config/agent.yaml` |
+| Three **advisory** model tasks (intent assessment, failure-mode reading from raw log text, operator narrative) with JSON-schema output; the reply is stored as an `ai_assessment` event beside the rules' reading and never changes a decision. | implemented | `core/.../agent/{Advisory,JsonShape}.java`, `app/.../agent/AdvisoryService.java`, `AgentAdvisoryTest` |
+| Where model and rules both hold a decisive reading and differ, the incident goes to `NEEDS_REVIEW` with both readings; an invented evidence id, malformed JSON, a schema violation, an over-long or probability-stating narrative are rejected and recorded (`agent_output_rejected`). | implemented | `AgentAdvisoryTest`, `AdvisoryTest` |
+| The `llm` adapter, its circuit breaker and the fallback are exercised against a **stub HTTP server**: success, malformed JSON, invented id, schema fault, 429, timeout, breaker open (no network call), half-open trial closing or re-opening. | implemented (stub, not a provider) | `LlmReasonerTest`, `AgentAdvisoryTest` |
+| The `llm` adapter has **never been run against a live provider**. No live run is recorded here: none was made when this was written because no `LLM_API_KEY` was available to the session. To record one: `export LLM_API_KEY=...; scripts/live-llm-run.sh`, then add its date, model and result below. | proposed | `scripts/live-llm-run.sh` |
+| A real language model improved, ranked or wrote any result shown in the demo. | proposed | nothing has been observed from a real model |
 | Five guardrail layers are code, not prompts: input (injection patterns flagged as evidence), output (schema, evidence ids must exist), tool (allowlist), policy (a reply cannot touch autonomy or approval), budget (steps, tool calls, tokens, identical plans). | implemented | `core/.../agent/Guardrails.java`, `config/agent.yaml`, `GuardrailsTest` |
 | The five scenario-R faults are each rejected by a named layer and never used. | implemented | `app/.../agent/ReasonerSelector.java` (`FaultReasoner`), `fixtures/agentic/llm-faults.json`, `AgentFaultTest` |
 | Injected instructions in logs/commit text are flagged and not followed. Proven on a **planted** attributed dataset; scenario Q itself cannot reach the agent. | implemented | `AgentApiTest.injectedInstructionsInObservedText…` |
 | The agent acts only at autonomy L3 and only if the gate allows; default is L1, so it proposes and the plan is held. A kill switch drops to L0. | implemented | `app/.../agent/AgentService.java`, `AgentController.java`, `AgentApiTest` (L1 hold → L3 request, kill switch) |
-| An LLM-down **circuit breaker**. What exists is a fallback to `rules` that is recorded (`adapter_fallback`); there is no breaker with open/half-open states. | implemented (fallback only) | `ReasonerSelector.Fallback` |
+| An LLM-down **circuit breaker**: opens after 3 consecutive failures or timeouts for 60 s (no network call while open), one half-open trial, then closes or re-opens; the rules answer, `adapter_fallback` is recorded, the advisory records are marked manual-review with the input kept. The period is real elapsed time, not the replay clock. No retry budget (zero retries). | implemented | `app/.../agent/LlmCircuitBreaker.java`, `LlmReasonerTest` |
 | Approval timeout, plan edit, mid-run take-over, wall-clock budget. | proposed | `docs/API-CONTRACT.md` "C2" known limits |
 
 ## Decision, safety and execution
