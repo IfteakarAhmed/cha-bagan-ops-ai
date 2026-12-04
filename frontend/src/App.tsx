@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { setRole } from './api'
+import { DashboardPage } from './components/dashboard/DashboardPage'
 import { IncidentDetail } from './components/incidents/IncidentDetail'
 import { IncidentList } from './components/incidents/IncidentList'
 import { TopBar } from './components/layout/TopBar'
@@ -8,7 +9,7 @@ import { ServicesPage } from './components/services/ServicesPage'
 import { SloConfigPage } from './components/slo/SloConfigPage'
 import { ROLES, type Role } from './types'
 
-const TABS = ['Scenario Runner', 'Services', 'Incidents', 'SLO config'] as const
+const TABS = ['Dashboard', 'Scenario Runner', 'Services', 'Incidents', 'SLO config'] as const
 type Tab = (typeof TABS)[number]
 
 function loadRole(): Role {
@@ -27,6 +28,11 @@ export default function App() {
     setRole(r)
     localStorage.setItem('role', r)
     setRoleState(r)
+  }
+
+  function openIncident(id: string) {
+    setIncident(id)
+    setTab('Incidents')
   }
 
   return (
@@ -54,6 +60,7 @@ export default function App() {
         })}
       </nav>
       <main key={tab} className="animate-panel-in mx-auto max-w-[1440px] p-6">
+        {tab === 'Dashboard' && <DashboardPage onOpenIncident={openIncident} />}
         {tab === 'Scenario Runner' && <ScenarioRunner />}
         {tab === 'Services' && <ServicesPage />}
         {tab === 'Incidents' && (

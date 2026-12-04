@@ -19,7 +19,9 @@ export interface ApiErrorBody {
 export interface Readyz {
   status?: string
   profile?: string
-  checks?: { database?: string; ai?: string }
+  execution?: string
+  mode?: string
+  checks?: Record<string, string | undefined>
 }
 
 // ---- services / SLO ----

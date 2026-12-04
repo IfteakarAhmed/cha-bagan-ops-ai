@@ -9,7 +9,11 @@ export interface Polled<T> {
   refresh: () => void
 }
 
-/** Calls `fn` now and every 2 s. A null key pauses polling. The last good data stays visible on errors. */
+/**
+ * Calls `fn` now and every 2 s. A null key pauses polling.
+ * Pauses automatically while the browser tab is hidden and resumes immediately when visible.
+ * Last good data stays visible on errors so the UI remains usable when the API is down.
+ */
 export function usePoll<T>(fn: () => Promise<T>, key: string | null, intervalMs = POLL_MS): Polled<T> {
   const [data, setData] = useState<T | null>(null)
   const [error, setError] = useState<ErrorInfo | null>(null)
@@ -35,11 +39,21 @@ export function usePoll<T>(fn: () => Promise<T>, key: string | null, intervalMs 
     if (key === null) return
     let cancelled = false
     const isCancelled = () => cancelled
-    void run(isCancelled)
-    const id = setInterval(() => void run(isCancelled), intervalMs)
+    if (!document.hidden) void run(isCancelled)
+
+    const id = setInterval(() => {
+      if (!document.hidden) void run(isCancelled)
+    }, intervalMs)
+
+    const onVis = () => {
+      if (!document.hidden) void run(isCancelled)
+    }
+    document.addEventListener('visibilitychange', onVis)
+
     return () => {
       cancelled = true
       clearInterval(id)
+      document.removeEventListener('visibilitychange', onVis)
     }
   }, [key, intervalMs, run, tick])
 

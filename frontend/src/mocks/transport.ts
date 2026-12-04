@@ -242,7 +242,13 @@ function invalidTransition(inc: IncidentDetail, attempted: string) {
 async function route(req: Req): Promise<unknown> {
   const { method, path, query, body } = req
   const seg = path.split('/').filter(Boolean).map(decodeURIComponent)
-  if (method === 'GET' && path === '/readyz') return { status: 'READY', profile: 'mock', checks: { database: 'UP', ai: 'UP (rules adapter, mock)' } }
+  if (method === 'GET' && path === '/readyz')
+    return {
+      status: 'READY',
+      profile: 'mock',
+      execution: 'allowed',
+      checks: { database: 'UP', event_store: 'WRITABLE', ai: 'UP (rules adapter, mock)' },
+    }
   if (method === 'GET' && path === '/services') return { dataset_id: null, directory_source: 'mock', services: SERVICES }
   if (path === '/slo') return method === 'GET' ? slo : putSlo(body as SloPatch)
   if (method === 'GET' && path === '/scenarios') return { fixtures_dir: 'fixtures/ (mock)', scenarios: scenarios() }

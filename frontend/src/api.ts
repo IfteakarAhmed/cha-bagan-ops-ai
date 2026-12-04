@@ -73,6 +73,9 @@ const actorForRole = (r: Role) =>
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-|-$/g, '')
 
+let lastOpsMode: string | null = null
+export const getOpsMode = () => lastOpsMode
+
 const httpTransport: Transport = async ({ method, path, query, body, role, actor }) => {
   const qs = new URLSearchParams(Object.entries(query ?? {}).filter((e): e is [string, string] => e[1] !== undefined && e[1] !== ''))
   const suffix = qs.size ? `${path}?${qs}` : path
@@ -91,6 +94,9 @@ const httpTransport: Transport = async ({ method, path, query, body, role, actor
   } catch {
     throw new ApiError(0, { error: 'UNREACHABLE', message: `Cannot reach API at ${API_BASE || 'this host'}` })
   }
+  const opsMode = res.headers.get('X-Ops-Mode')
+  if (opsMode) lastOpsMode = opsMode
+  else if (res.ok && path === '/readyz') lastOpsMode = null
   const json: unknown = await res.json().catch(() => null)
   if (!res.ok) {
     const e = (json && typeof json === 'object' ? json : {}) as Partial<ApiErrorBody>
