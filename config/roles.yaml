@@ -1,0 +1,20 @@
+# Who may do what (R4 slice A6). X-Role accepts the id or the display name, ignoring case, spaces and dashes.
+# Reads need no role. A write by an unknown or missing role, or by a role without the permission, is 403 FORBIDDEN_ROLE
+# and the body names the roles that hold it.
+# Permissions: review_attribution, patch_severity, plan, approve, execute, verify, escalate, resume, reopen, close, reset
+roles:
+  - id: sre_oncall
+    name: SRE on call
+    permissions: [review_attribution, patch_severity, plan, approve, execute, verify, escalate, resume, reopen, close]
+  - id: platform_engineer
+    name: Platform engineer
+    permissions: [review_attribution, patch_severity, plan, approve, execute, verify, escalate, resume, reopen, reset]
+  - id: service_owner
+    name: Service owner
+    permissions: [review_attribution]
+  - id: eng_manager
+    name: Engineering manager
+    permissions: [patch_severity, close, reopen]
+  - id: auto_agent          # the platform's own agent: it can plan, act and verify, never approve or close
+    name: auto-agent
+    permissions: [plan, execute, verify, escalate]

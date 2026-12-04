@@ -104,7 +104,7 @@ public class ReplayService {
             jdbc.queryForList("SELECT pg_advisory_xact_lock(hashtext(?))", datasetId);
             var existing = datasets.state(datasetId);
             if (existing.isPresent() && !existing.get().path().equals(rel)) {
-                throw new ApiException(HttpStatus.CONFLICT, "dataset_id_conflict",
+                throw new ApiException(HttpStatus.UNPROCESSABLE_ENTITY, "dataset_id_conflict",
                         "Another fixture file already has this dataset id",
                         Map.of("dataset_id", datasetId, "loaded_path", existing.get().path(), "path", rel));
             }

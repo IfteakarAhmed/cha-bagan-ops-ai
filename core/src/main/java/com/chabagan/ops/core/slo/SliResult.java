@@ -82,8 +82,17 @@ public record SliResult(
             String note) {
     }
 
+    /** One tier that fired: both windows reached the factor. {@code action} is the tier's configured action. */
+    public record FiredTier(int tier, String action, double factor, String longWindow, String shortWindow,
+            double longBurn, double shortBurn) {
+    }
+
+    /**
+     * {@code action} is the action of the most urgent fired tier; {@code fired} lists every fired tier with its own
+     * action, so a ticket tier that fires beside a page tier (or alone) is never hidden.
+     */
     public record Decision(String assumptionUsed, boolean fires, List<Integer> firingTiers, String action,
-            String explanation) {
+            String explanation, List<FiredTier> fired) {
     }
 
     /** Both assumptions are always computed; {@code decision} follows the configured one. */

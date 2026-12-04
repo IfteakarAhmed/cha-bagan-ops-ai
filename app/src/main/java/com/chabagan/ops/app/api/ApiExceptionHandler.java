@@ -22,25 +22,27 @@ public class ApiExceptionHandler {
 
     @ExceptionHandler(MissingServletRequestParameterException.class)
     ResponseEntity<ApiError> missing(MissingServletRequestParameterException e) {
-        return ResponseEntity.badRequest().body(new ApiError("missing_parameter",
-                "Required parameter '" + e.getParameterName() + "' is missing", Map.of("parameter", e.getParameterName())));
+        return ResponseEntity.badRequest().body(new ApiError(ErrorCode.INVALID_INPUT.name(),
+                "Required parameter '" + e.getParameterName() + "' is missing",
+                Map.of("kind", "missing_parameter", "field", e.getParameterName())));
     }
 
     @ExceptionHandler(org.springframework.http.converter.HttpMessageNotReadableException.class)
     ResponseEntity<ApiError> unreadable(org.springframework.http.converter.HttpMessageNotReadableException e) {
-        return ResponseEntity.badRequest().body(new ApiError("invalid_body", "The request body is not valid JSON", Map.of()));
+        return ResponseEntity.badRequest().body(new ApiError(ErrorCode.INVALID_INPUT.name(), "The request body is not valid JSON",
+                Map.of("kind", "invalid_body")));
     }
 
     @ExceptionHandler(MethodArgumentTypeMismatchException.class)
     ResponseEntity<ApiError> mismatch(MethodArgumentTypeMismatchException e) {
-        return ResponseEntity.badRequest().body(new ApiError("invalid_parameter",
-                "Parameter '" + e.getName() + "' has an invalid value", Map.of("parameter", e.getName())));
+        return ResponseEntity.badRequest().body(new ApiError(ErrorCode.INVALID_INPUT.name(),
+                "Parameter '" + e.getName() + "' has an invalid value", Map.of("kind", "invalid_parameter", "field", e.getName())));
     }
 
     @ExceptionHandler(org.springframework.dao.DataAccessException.class)
     ResponseEntity<ApiError> database(org.springframework.dao.DataAccessException e) {
         log.error("Database failure", e);
-        return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(new ApiError("store_unavailable",
-                "The observation store failed; nothing was changed", Map.of("cause", e.getClass().getSimpleName())));
+        return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(new ApiError(ErrorCode.SOURCE_UNAVAILABLE.name(),
+                "The store failed; nothing was changed", Map.of("kind", "store_unavailable", "cause", e.getClass().getSimpleName())));
     }
 }

@@ -23,5 +23,11 @@ ops:
     path: ${DIRECTORY_PATH:config/directory.yaml}      # service/object directory; re-read when the file changes
   slo:
     path: ${SLO_PATH:config/slo.yaml}                  # objective, window, exclusions, ladder, long-window assumption; PUT /slo layers changes on it
+  attribution:
+    path: ${ATTRIBUTION_PATH:config/attribution.yaml}  # R2 classifier table, mechanism catalog, lookback; re-read when the file changes
+  roles:
+    path: ${ROLES_PATH:config/roles.yaml}              # who may do what: role id / display name -> permissions; re-read when the file changes
+  impact:
+    path: ${IMPACT_PATH:config/impact.yaml}            # R3 retry counters, replica gauges, severity rules; re-read when the file changes
   clock:
     mode: ${CLOCK_MODE:fixture}                        # fixture (now = decision_time else window.end) | system

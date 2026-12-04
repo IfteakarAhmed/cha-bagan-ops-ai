@@ -2,6 +2,7 @@ package com.chabagan.ops.core.slo;
 
 import com.chabagan.ops.core.slo.SliResult.AssumptionEval;
 import com.chabagan.ops.core.slo.SliResult.Decision;
+import com.chabagan.ops.core.slo.SliResult.FiredTier;
 import com.chabagan.ops.core.slo.SliResult.LadderResult;
 import com.chabagan.ops.core.slo.SliResult.SingleWindow;
 import com.chabagan.ops.core.slo.SliResult.TierEval;
@@ -70,17 +71,28 @@ final class BurnLadder {
         List<Integer> firing = used.firingTiers();
         if (!firing.isEmpty()) {
             LadderTier first = tiers.stream().filter(t -> t.tier() == firing.get(0)).findFirst().orElseThrow();
-            String why = String.format(Locale.US, "tier%s %s fire%s under %s (%s): long and short window both reach the factor; most urgent tier %d needs %.1fx",
+            List<FiredTier> fired = new ArrayList<>();
+            StringBuilder each = new StringBuilder();
+            for (TierEval e : used.tiers()) {
+                if (e.fires()) {
+                    fired.add(new FiredTier(e.tier(), e.action(), e.factor(), e.longWindow(), e.shortWindow(), e.longBurn(),
+                            e.shortBurn()));
+                    each.append(each.length() == 0 ? "" : "; ").append(String.format(Locale.US,
+                            "tier %d (%s) needs %.1fx, observed %.1fx on %s and %.1fx on %s", e.tier(), e.action(),
+                            e.factor(), e.longBurn(), e.longWindow(), e.shortBurn(), e.shortWindow()));
+                }
+            }
+            String why = String.format(Locale.US, "tier%s %s fire%s under %s (%s): long and short window both reach the factor; most urgent tier %d (%s) needs %.1fx. Fired: %s",
                     firing.size() == 1 ? "" : "s", firing, firing.size() == 1 ? "s" : "", configured.text(),
-                    configured.meaning(), first.tier(), first.factor());
-            return new Decision(configured.text(), true, firing, first.action(), why);
+                    configured.meaning(), first.tier(), first.action(), first.factor(), each);
+            return new Decision(configured.text(), true, firing, first.action(), why, List.copyOf(fired));
         }
         TierEval t1 = used.tiers().isEmpty() ? null : used.tiers().get(0);
         String why = t1 == null ? "no ladder tiers configured" : String.format(Locale.US,
                 "no tier fires under %s (%s): tier %d needs %.1fx on %s and %s, observed %.1fx and %.1fx",
                 configured.text(), configured.meaning(), t1.tier(), t1.factor(), t1.longWindow(), t1.shortWindow(),
                 t1.longBurn(), t1.shortBurn());
-        return new Decision(configured.text(), false, List.of(), "none", why);
+        return new Decision(configured.text(), false, List.of(), "none", why, List.of());
     }
 
     static String text(Duration d) {

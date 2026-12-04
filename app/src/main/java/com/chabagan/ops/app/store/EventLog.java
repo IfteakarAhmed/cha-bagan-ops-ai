@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.List;
 import java.util.Optional;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -21,11 +22,11 @@ public class EventLog {
 
     /** One stored event. */
     public record Stored(long id, String streamId, String streamType, long seq, String type, JsonNode payload,
-            String actor, String role, Instant at) {
+            String actor, String role, Instant at, String idempotencyKey) {
     }
 
     private static final int ATTEMPTS = 5;
-    private static final String COLUMNS = "id, stream_id, stream_type, seq, type, payload::text AS payload, actor, role, at";
+    private static final String COLUMNS = "id, stream_id, stream_type, seq, type, payload::text AS payload, actor, role, at, idempotency_key";
 
     private final JdbcTemplate jdbc;
     private final ObjectMapper mapper;
@@ -36,6 +37,12 @@ public class EventLog {
     }
 
     public Stored append(String streamId, String streamType, String type, Object payload, Actor who, Instant at) {
+        return append(streamId, streamType, type, payload, who, at, null);
+    }
+
+    /** As above, carrying an idempotency key: one effect event per key and stream (unique index, V6). */
+    public Stored append(String streamId, String streamType, String type, Object payload, Actor who, Instant at,
+            String idempotencyKey) {
         String json;
         try {
             json = mapper.writeValueAsString(payload);
@@ -45,10 +52,10 @@ public class EventLog {
         for (int attempt = 1; ; attempt++) {
             try {
                 return jdbc.queryForObject("""
-                        INSERT INTO events (stream_id, stream_type, seq, type, payload, actor, role, at)
-                        SELECT ?, ?, COALESCE(MAX(seq), 0) + 1, ?, ?::jsonb, ?, ?, ? FROM events WHERE stream_id = ?
+                        INSERT INTO events (stream_id, stream_type, seq, type, payload, actor, role, at, idempotency_key)
+                        SELECT ?, ?, COALESCE(MAX(seq), 0) + 1, ?, ?::jsonb, ?, ?, ?, ? FROM events WHERE stream_id = ?
                         RETURNING """ + " " + COLUMNS, this::row, streamId, streamType, type, json, who.actor(), who.role(),
-                        OffsetDateTime.ofInstant(at, ZoneOffset.UTC), streamId);
+                        OffsetDateTime.ofInstant(at, ZoneOffset.UTC), idempotencyKey, streamId);
             } catch (DuplicateKeyException e) {
                 if (attempt >= ATTEMPTS) {
                     throw e;
@@ -57,10 +64,28 @@ public class EventLog {
         }
     }
 
+    /** The effect event that carries this idempotency key in the stream, if the action was applied before. */
+    public Optional<Stored> byIdempotencyKey(String streamId, String key) {
+        return jdbc.query("SELECT " + COLUMNS + " FROM events WHERE stream_id = ? AND idempotency_key = ? "
+                + "AND type NOT IN ('action_replayed', 'action_refused') ORDER BY seq LIMIT 1", this::row, streamId, key)
+                .stream().findFirst();
+    }
+
+    /** Events of every incident stream whose payload has {@code key} equal to {@code value} (plan_id, action_id). */
+    public List<Stored> byPayloadRef(String key, String value) {
+        return jdbc.query("SELECT " + COLUMNS + " FROM events WHERE stream_type = 'incident' AND payload ->> ? = ? "
+                + "ORDER BY id", this::row, key, value);
+    }
+
     /** The newest event of a type in one stream. */
     public Optional<Stored> latest(String streamId, String type) {
         return jdbc.query("SELECT " + COLUMNS + " FROM events WHERE stream_id = ? AND type = ? ORDER BY id DESC LIMIT 1",
                 this::row, streamId, type).stream().findFirst();
+    }
+
+    /** Every event of one stream, oldest first. */
+    public List<Stored> stream(String streamId) {
+        return jdbc.query("SELECT " + COLUMNS + " FROM events WHERE stream_id = ? ORDER BY seq", this::row, streamId);
     }
 
     /** The newest event of a type across all streams. */
@@ -73,7 +98,7 @@ public class EventLog {
         try {
             return new Stored(rs.getLong("id"), rs.getString("stream_id"), rs.getString("stream_type"), rs.getLong("seq"),
                     rs.getString("type"), mapper.readTree(rs.getString("payload")), rs.getString("actor"),
-                    rs.getString("role"), Rows.instant(rs, "at"));
+                    rs.getString("role"), Rows.instant(rs, "at"), rs.getString("idempotency_key"));
         } catch (JsonProcessingException e) {
             throw new java.sql.SQLException("stored event payload is not JSON: " + e.getMessage(), e);
         }

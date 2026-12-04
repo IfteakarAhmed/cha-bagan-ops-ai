@@ -279,7 +279,8 @@ class SliGoldenTest {
         assertThat(status(put("/slo").contentType("application/json").content("{\"exclusions\":{\"canary\":false}}"))).isEqualTo(404);
         MvcResult unknown = mvc.perform(get("/scenarios/" + ds + "/indicator").param("service", "no-such-service")).andReturn();
         assertThat(unknown.getResponse().getStatus()).isEqualTo(404);
-        assertThat(json(unknown).get("error").asText()).isEqualTo("unknown_service");
+        assertThat(json(unknown).get("error").asText()).isEqualTo("UNKNOWN_REFERENCE");
+        assertThat(json(unknown).get("detail").get("kind").asText()).isEqualTo("unknown_service");
         assertThat(status(get("/scenarios/nope/indicator"))).isEqualTo(404);
         // refused changes leave nothing in the history
         assertThat(probe.count("slo_config_changed")).isZero();

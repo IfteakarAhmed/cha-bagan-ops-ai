@@ -5,6 +5,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -14,7 +15,16 @@ import java.util.stream.Collectors;
  */
 public record Directory(List<ServiceInfo> services, List<DirObject> objects, String fingerprint) {
 
-    public record DirObject(String kind, String name, String repository, String path) {
+    /**
+     * A known mesh object. {@code appliesTo} is an optional override naming the workload the object configures, used
+     * by attribution only when the data cannot tie the object to the failing workload; it does not affect ingest and is
+     * not part of the fingerprint.
+     */
+    public record DirObject(String kind, String name, String repository, String path, String appliesTo) {
+
+        public DirObject(String kind, String name, String repository, String path) {
+            this(kind, name, repository, path, null);
+        }
     }
 
     public static Directory of(List<ServiceInfo> services, List<DirObject> objects) {
@@ -50,6 +60,17 @@ public record Directory(List<ServiceInfo> services, List<DirObject> objects, Str
     /** True when any listed object lives at this repository path. */
     public boolean knowsPath(String path) {
         return path != null && objects.stream().anyMatch(o -> o.path().equals(path));
+    }
+
+    /** The {@code applies_to} overrides, keyed "Kind/name". */
+    public Map<String, String> appliesTo() {
+        Map<String, String> out = new java.util.LinkedHashMap<>();
+        for (DirObject o : objects) {
+            if (o.appliesTo() != null && !o.appliesTo().isBlank()) {
+                out.put(o.kind() + "/" + o.name(), o.appliesTo());
+            }
+        }
+        return out;
     }
 
     public Set<String> serviceIds() {
