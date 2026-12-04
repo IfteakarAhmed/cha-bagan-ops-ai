@@ -5,8 +5,8 @@ reasoning:
   adapter: rules            # rules | llm | fault   (rules = deterministic, NO language model; fault replays fixtures/agentic/llm-faults.json)
   fallback: rules           # what answers when the llm is configured but has no key or a call fails (recorded as adapter_fallback)
   llm:                      # any OpenAI-compatible chat-completions endpoint. Default: Google Gemini (free key from AI Studio)
-    base_url: https://generativelanguage.googleapis.com/v1beta/openai/
-    model: gemini-3.8-flash # stable Flash model named in Google's OpenAI-compatibility docs (checked 2026-12-05); free-tier access is per key and unverified here
+    base_url: http://localhost:11434/v1
+    model: qwen2.5:7b-instruct # stable Flash model named in Google's OpenAI-compatibility docs (checked 2026-12-05); free-tier access is per key and unverified here
     api_key_env: LLM_API_KEY   # name of the environment variable that holds the key; the key is NEVER in this file or anywhere in the repo
     timeout_seconds: 15
     temperature: 0
