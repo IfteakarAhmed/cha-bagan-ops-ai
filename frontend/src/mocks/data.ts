@@ -39,6 +39,28 @@ export const DATASETS: MockDataset[] = [
     service: 'payments-api',
     incident_id: 'INC-B-0001',
   },
+  {
+    scenario: 'F',
+    title: 'Human emergency change (<30 min)',
+    dataset_id: 'ds-f-corrected',
+    file: 'corrected/scenario-F.compact.json',
+    total: 30000,
+    errors: 4260,
+    rules: { 'canary-route': { removed: 0, errors: 0 }, 'mesh-local-rate-limit': { removed: 0, errors: 0 }, 'retried-attempt': { removed: 0, errors: 0 } },
+    service: 'payments-api',
+    incident_id: 'INC-F-0001',
+  },
+  {
+    scenario: 'G',
+    title: 'GitOps self-heal controller conflict',
+    dataset_id: 'ds-g-corrected',
+    file: 'corrected/scenario-G.compact.json',
+    total: 30000,
+    errors: 4260,
+    rules: { 'canary-route': { removed: 0, errors: 0 }, 'mesh-local-rate-limit': { removed: 0, errors: 0 }, 'retried-attempt': { removed: 0, errors: 0 } },
+    service: 'payments-api',
+    incident_id: 'INC-G-0001',
+  },
 ]
 
 export const SERVICES: ServiceEntry[] = [

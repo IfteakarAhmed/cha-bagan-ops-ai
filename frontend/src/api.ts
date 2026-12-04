@@ -14,6 +14,7 @@ import type {
   IncidentDetail,
   IncidentPatch,
   IndicatorResponse,
+  PlanResponse,
   Readyz,
   ReasonPayload,
   ReplayResult,
@@ -149,6 +150,8 @@ export const api = {
   history: (id: string) => call<HistoryResponse>('GET', `/history/${enc(id)}`),
   patchIncident: (id: string, patch: IncidentPatch) =>
     call<CommandResponse>('PATCH', `/incidents/${enc(id)}`, { body: patch }),
+  proposePlan: (id: string, body: Record<string, unknown> = {}) =>
+    call<PlanResponse>('POST', `/incidents/${enc(id)}/plans`, { body }),
   approveOrReject: (id: string, payload: ApprovalPayload) =>
     call<CommandResponse>('POST', `/incidents/${enc(id)}/approvals`, { body: payload }),
   executeAction: (id: string, payload: ExecuteActionPayload) =>

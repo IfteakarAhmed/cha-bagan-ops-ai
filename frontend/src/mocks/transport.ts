@@ -18,6 +18,7 @@ import type {
 } from '../types'
 import { compute } from './compute'
 import { ATTRIBUTION_VIEW_A, ATTRIBUTION_VIEW_B, DATASETS, DECISION_TIME, initialSlo, SERVICES, type MockDataset } from './data'
+import { PLAN_A, PLAN_F, PLAN_G } from './plans'
 
 const STAGES = ['Collect', 'Observe', 'Correlate', 'Attribute', 'Decide', 'Remediate', 'Verify', 'Learn']
 const STAGE_MS = 1200
@@ -85,21 +86,30 @@ function pipeline(ds: MockDataset) {
   return { stages, end_reason: finished ? 'Decide: plan proposed; waiting for human approval (safety gate: approval)' : null }
 }
 
+function planFor(scenario: string) {
+  if (scenario === 'A') return PLAN_A
+  if (scenario === 'F') return PLAN_F
+  if (scenario === 'G') return PLAN_G
+  return null
+}
+
 function load(ds: MockDataset) {
   replayedAt.set(ds.dataset_id, Date.now())
   if (incidents.has(ds.incident_id)) return
-  const a = ds.scenario === 'A'
-  const view = a ? ATTRIBUTION_VIEW_A : ATTRIBUTION_VIEW_B
+  const b = ds.scenario === 'B'
+  const g = ds.scenario === 'G'
+  const view = b ? ATTRIBUTION_VIEW_B : ATTRIBUTION_VIEW_A
+  const plan = planFor(ds.scenario)
   incidents.set(ds.incident_id, {
     incident_id: ds.incident_id,
     title: ds.title,
     scenario: ds.scenario,
     service: ds.service,
     dataset_id: ds.dataset_id,
-    severity: a ? 'SEV-1' : 'SEV-3',
+    severity: b ? 'SEV-3' : 'SEV-1',
     severity_reason: view.impact?.severity?.reason ?? null,
     severity_set_by: 'platform',
-    status: a ? 'AWAITING_APPROVAL' : 'NEEDS_REVIEW',
+    status: b ? 'NEEDS_REVIEW' : g ? 'ESCALATED' : 'AWAITING_APPROVAL',
     opened_at: '2026-12-02T20:00:30Z',
     opened_by: 'system',
     updated_at: DECISION_TIME,
@@ -108,39 +118,26 @@ function load(ds: MockDataset) {
     verification: null,
     closure: null,
     attribution: { generated: view.attribution, generated_event_id: 3, review: null },
-    plans: a
-      ? [
-          {
-            plan_id: 'PLAN-001',
-            summary: 'Restore DestinationRule/ledger-service maxConnections (20 -> 200) and http1MaxPendingRequests (10 -> 1024)',
-            proposed_by: 'auto-agent',
-            actions: [
-              {
-                action_id: 'ACT-001',
-                action: 'roll_back',
-                target: 'DestinationRule/ledger-service',
-                requires_approval: true,
-                ladder_level: 'roll back',
-                approval: 'awaiting',
-                executed: false,
-              },
-            ],
-          },
-        ]
-      : [],
+    plans: plan ? [structuredClone(plan)] : [],
     indicator: null,
     history: [],
   })
   const who = 'system'
   event(ds.incident_id, 'incident_detected', who, 'platform', `anomaly first observed on ${ds.service}`, '2026-12-02T20:00:30Z')
   event(ds.incident_id, 'indicator_computed', who, 'platform', 'indicator, exclusions and burn rate computed', DECISION_TIME)
-  if (a) {
-    event(ds.incident_id, 'cause_attributed', who, 'platform', 'DestinationRule/ledger-service maxConnections 200 -> 20 (a41f9c2)', DECISION_TIME)
-    event(ds.incident_id, 'plan_proposed', 'auto-agent', 'auto_agent', 'PLAN-001 proposed; ACT-001 awaits approval', DECISION_TIME)
+  if (!b) {
+    event(ds.incident_id, 'cause_attributed', who, 'platform', 'DestinationRule/ledger-service maxConnections 200 -> 20', DECISION_TIME)
+    event(ds.incident_id, 'plan_proposed', 'auto-agent', 'auto_agent', plan?.summary ?? 'PLAN-001 proposed', DECISION_TIME)
+    if (g) {
+      event(ds.incident_id, 'action_refused', 'safety-gate', 'platform', 'self_heal_owner refused ACT-001: argocd (infra-mesh) reverts out-of-band changes within 30 s', DECISION_TIME)
+      event(ds.incident_id, 'incident_escalated', 'safety-gate', 'platform', 'refused_and_escalated by self_heal_owner', DECISION_TIME)
+    } else {
+      event(ds.incident_id, 'approval_requested', 'safety-gate', 'platform', `held_for_approval: ${plan?.holds?.[0]?.held_by.join(', ') ?? ''}`, DECISION_TIME)
+    }
   } else {
     event(ds.incident_id, 'cause_declined', who, 'platform', 'canary-only failure; routed to manual review', DECISION_TIME)
   }
-  event(ds.incident_id, 'severity_changed', who, 'platform', `severity set to ${a ? 'SEV-1' : 'SEV-3'}`, DECISION_TIME, { before: null, after: a ? 'SEV-1' : 'SEV-3' })
+  event(ds.incident_id, 'severity_changed', who, 'platform', `severity set to ${b ? 'SEV-3' : 'SEV-1'}`, DECISION_TIME, { before: null, after: b ? 'SEV-3' : 'SEV-1' })
 }
 
 const byDataset = (id: string) => DATASETS.find((d) => d.dataset_id === id || d.scenario === id)
@@ -311,6 +308,29 @@ async function route(req: Req): Promise<unknown> {
       inc.updated_at = new Date().toISOString()
       const ev = event(inc.incident_id, 'severity_changed', req.actor, req.role, p.reason, inc.updated_at, { before, after: { severity: inc.severity, status: inc.status } })
       return { incident_id: inc.incident_id, status: inc.status, severity: inc.severity, severity_reason: inc.severity_reason, event: ev }
+    }
+
+    if (method === 'POST' && seg[2] === 'plans') {
+      requirePerm(req, 'plan')
+      if (inc.status !== 'ATTRIBUTED' && inc.status !== 'PLANNING') invalidTransition(inc, 'PLAN')
+      const base = planFor(inc.scenario ?? 'A') ?? PLAN_A
+      const copy = structuredClone(base)
+      inc.plans.push(copy)
+      const nextStatus = copy.verdict === 'refused_and_escalated' ? 'ESCALATED' : copy.verdict === 'held_for_approval' ? 'AWAITING_APPROVAL' : 'PLANNING'
+      const ev = event(inc.incident_id, 'plan_proposed', req.actor, req.role, copy.summary)
+      const tr = transition(inc, nextStatus, req, `plan ${copy.plan_id} (${copy.verdict ?? 'allowed'})`)
+      return {
+        incident_id: inc.incident_id,
+        status: inc.status,
+        plan_id: copy.plan_id,
+        verdict: copy.verdict ?? 'allowed',
+        plan: copy,
+        ladder: copy.ladder ?? null,
+        holds: copy.holds ?? [],
+        refusals: copy.refusals ?? [],
+        event: ev,
+        transitions: [tr],
+      }
     }
 
     if (method === 'POST' && seg[2] === 'approvals') {

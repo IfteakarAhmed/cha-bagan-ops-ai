@@ -9,6 +9,7 @@ import { HistoryTimeline } from './HistoryTimeline'
 import { IndicatorPanel } from './IndicatorPanel'
 import { LifecycleActions } from './LifecycleActions'
 import { SeverityPill, StatusPill } from './Pills'
+import { PlanPanel } from './PlanPanel'
 
 export function IncidentDetail({ id }: { id: string }) {
   const inc = usePoll(() => api.incident(id), `inc:${id}`)
@@ -50,6 +51,8 @@ export function IncidentDetail({ id }: { id: string }) {
       </Card>
 
       <ErrorNote error={inc.error ?? timeline.error} />
+
+      <PlanPanel incident={i} onUpdated={refreshAll} />
 
       <LifecycleActions incident={i} onUpdated={refreshAll} />
 

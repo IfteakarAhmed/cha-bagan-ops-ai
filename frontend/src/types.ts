@@ -449,12 +449,60 @@ export interface Incident {
   closed_at: string | null
 }
 
+export interface LadderConsidered {
+  rung: string
+  level: string
+  outcome: 'chosen' | 'skipped' | 'not_reached' | string
+  reason: string | null
+}
+export interface LadderInfo {
+  chosen: string | null
+  level?: string | null
+  reason?: string | null
+  considered: LadderConsidered[]
+}
+export interface GuardVerdict {
+  guard: string
+  outcome: 'PASS' | 'HOLD' | 'REFUSE' | string
+  reason: string
+  evidence?: Record<string, unknown> | null
+}
+export interface ActionGate {
+  outcome: 'allowed' | 'held' | 'refused' | string
+  held_by: string | null
+  refused_by: string | null
+  verdicts: GuardVerdict[]
+}
+export interface PlanHold {
+  action_id: string
+  held_by: string[]
+  reasons: string[]
+}
+export interface PlanRefusal {
+  action_id?: string
+  guard: string
+  outcome?: string
+  reason: string
+  kind?: string
+  evidence?: Record<string, unknown> | null
+}
+export type PlanVerdict = 'allowed' | 'held_for_approval' | 'refused_and_escalated' | 'escalated' | string
+
 export interface PlanAction {
   action_id: string
   action: string
   target: string
   requires_approval: boolean
   ladder_level?: string | null
+  reason?: string | null
+  idempotency_class?: string | null
+  reversible?: boolean
+  reversibility?: string | null
+  blast_radius?: string | null
+  safety_class?: string | null
+  autonomy_required?: string | null
+  arguments?: Record<string, unknown> | null
+  gate?: ActionGate | null
   approval: string
   executed: boolean
 }
@@ -462,7 +510,24 @@ export interface PlanRecord {
   plan_id: string
   summary: string
   proposed_by?: string | null
+  proposed_at?: string | null
+  verdict?: PlanVerdict | null
+  ladder?: LadderInfo | null
+  holds?: PlanHold[]
+  refusals?: PlanRefusal[]
+  approver_roles?: string[]
   actions: PlanAction[]
+}
+export interface PlanResponse extends CommandResponse {
+  plan_id: string
+  verdict: PlanVerdict
+  approval_required_for?: string[]
+  approver_roles?: string[]
+  plan?: PlanRecord
+  ladder?: LadderInfo | null
+  gate?: (ActionGate & { action_id: string })[]
+  holds?: PlanHold[]
+  refusals?: PlanRefusal[]
 }
 export interface VerificationRecord {
   recovered: boolean
