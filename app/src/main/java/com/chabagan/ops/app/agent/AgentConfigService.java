@@ -23,13 +23,19 @@ import org.yaml.snakeyaml.constructor.SafeConstructor;
 public class AgentConfigService {
 
     /** OpenAI-compatible endpoint. The key is read from the environment variable named by {@code apiKeyEnv}. */
-    public record Llm(String baseUrl, String model, String apiKeyEnv, int timeoutSeconds) {
+    public record Llm(String baseUrl, String model, String apiKeyEnv, int timeoutSeconds, double temperature,
+            String responseFormat, int breakerFailures, int breakerOpenSeconds) {
+    }
+
+    /** The three advisory language-model tasks (intent, failure mode, narrative): limits and the rules' own vocabulary. */
+    public record Advisory(int maxLogLines, List<String> intentHints, Map<String, String> failureModes, int maxNarrativeWords,
+            List<Pattern> probabilityPatterns) {
     }
 
     public record Config(String adapter, String fallback, Llm llm, String faultFile, List<InjectionPattern> patterns,
             Map<String, List<String>> required, List<String> extraAllowedActions, List<String> forbiddenKeys,
             List<Pattern> forbiddenText, Level defaultLevel, boolean fileKillSwitch, int maxSteps, int maxToolCalls,
-            long maxTokens, int maxWallClockSeconds, int maxIdenticalPlans) {
+            long maxTokens, int maxWallClockSeconds, int maxIdenticalPlans, Advisory advisory) {
     }
 
     private final Path file;
@@ -87,8 +93,17 @@ public class AgentConfigService {
     static Config parse(Map<String, Object> y) {
         Map<String, Object> r = map(y.get("reasoning"));
         Map<String, Object> l = map(r.get("llm"));
+        Map<String, Object> cb = map(l.get("circuit_breaker"));
         var llm = new Llm(str(l.get("base_url"), ""), str(l.get("model"), ""), str(l.get("api_key_env"), "LLM_API_KEY"),
-                num(l.get("timeout_seconds"), 30));
+                num(l.get("timeout_seconds"), 15), l.get("temperature") instanceof Number t ? t.doubleValue() : 0.0,
+                str(l.get("response_format"), "none"), num(cb.get("failure_threshold"), 3), num(cb.get("open_seconds"), 60));
+        Map<String, Object> adv = map(y.get("advisory"));
+        Map<String, String> modes = new LinkedHashMap<>();
+        map(adv.get("failure_modes")).forEach((k, v) -> modes.put(k, String.valueOf(v)));
+        List<Pattern> probability = new ArrayList<>();
+        strings(map(adv.get("narrative")).get("forbidden_patterns")).forEach(p -> probability.add(Pattern.compile(p, Pattern.CASE_INSENSITIVE)));
+        var advisory = new Advisory(num(adv.get("max_log_lines"), 12), strings(adv.get("intent_hints")), modes,
+                num(map(adv.get("narrative")).get("max_words"), 120), probability);
         Map<String, Object> g = map(y.get("guardrails"));
         List<InjectionPattern> patterns = new ArrayList<>();
         if (map(g.get("input")).get("patterns") instanceof List<?> ps) {
@@ -109,6 +124,6 @@ public class AgentConfigService {
                 strings(map(g.get("tool")).get("extra_allowed_actions")), strings(pol.get("forbidden_keys")), text,
                 Level.parse(str(au.get("default"), "L1")), Boolean.TRUE.equals(au.get("kill_switch")),
                 num(b.get("max_agent_steps"), 0), num(b.get("max_tool_calls"), 0), num(b.get("max_tokens"), 0),
-                num(b.get("max_wall_clock_seconds"), 0), num(b.get("max_identical_plans"), 0));
+                num(b.get("max_wall_clock_seconds"), 0), num(b.get("max_identical_plans"), 0), advisory);
     }
 }

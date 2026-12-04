@@ -47,6 +47,8 @@ public final class EventTypes {
     public static final String AGENT_OUTPUT_REJECTED = "agent_output_rejected";
     public static final String AGENT_RUN_FINISHED = "agent_run_finished";
     public static final String ADAPTER_FALLBACK = "adapter_fallback";
+    /** An ADVISORY language-model reading (intent, failure mode, narrative) stored beside the rules' result; it never decides. */
+    public static final String AI_ASSESSMENT = "ai_assessment";
     public static final String AUTONOMY_CHANGED = "autonomy_changed";
     public static final String KILL_SWITCH_CHANGED = "kill_switch_changed";
 }

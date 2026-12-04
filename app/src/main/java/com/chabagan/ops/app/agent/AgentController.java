@@ -58,6 +58,11 @@ public class AgentController {
         adapter.put("is_language_model", "llm".equals(s.inUse()));
         adapter.put("fallback_active", s.fallbackActive());
         adapter.put("fallback_reason", s.fallbackReason());
+        if ("llm".equals(s.configured())) {
+            adapter.put("model", c.llm().model());
+            adapter.put("circuit_breaker", reasoners.breaker().snapshot());
+            adapter.put("advisory_tasks", List.of("intent_assessment", "failure_mode_reading", "operator_narrative"));
+        }
         adapter.put("description", switch (s.inUse()) {
             case "llm" -> "OpenAI-compatible language model (" + c.llm().model() + ")";
             case "fault" -> "fault adapter: replays recorded bad outputs (scenario R); not a real model";

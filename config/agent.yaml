@@ -4,13 +4,37 @@
 reasoning:
   adapter: rules            # rules | llm | fault   (rules = deterministic, NO language model; fault replays fixtures/agentic/llm-faults.json)
   fallback: rules           # what answers when the llm is configured but has no key or a call fails (recorded as adapter_fallback)
-  llm:                      # any OpenAI-compatible chat-completions endpoint (a free Gemini key works, so does a local server)
-    base_url: https://generativelanguage.googleapis.com/v1beta/openai
-    model: gemini-2.0-flash
-    api_key_env: LLM_API_KEY   # name of the environment variable that holds the key; the key is never in this file
-    timeout_seconds: 30
+  llm:                      # any OpenAI-compatible chat-completions endpoint. Default: Google Gemini (free key from AI Studio)
+    base_url: https://generativelanguage.googleapis.com/v1beta/openai/
+    model: gemini-3.8-flash # stable Flash model named in Google's OpenAI-compatibility docs (checked 2026-12-05); free-tier access is per key and unverified here
+    api_key_env: LLM_API_KEY   # name of the environment variable that holds the key; the key is NEVER in this file or anywhere in the repo
+    timeout_seconds: 15
+    temperature: 0
+    response_format: json_object   # json_object | none: asks the provider for JSON; the schema check in code is what is enforced
+    circuit_breaker:           # outbound adapter protection: this many consecutive failures or timeouts open it; calls then go straight to rules
+      failure_threshold: 3
+      open_seconds: 60         # then ONE trial call (half-open); success closes it, failure re-opens it
   fault:
     file: fixtures/agentic/llm-faults.json
+
+advisory:                   # the three language-model tasks. Only when adapter=llm. Their output is stored beside the rules' result and never decides.
+  max_log_lines: 12         # failing proxy log lines sent to the model
+  intent_hints: [hotfix, hot-fix, urgent, mitigation, workaround]   # rules reading of intent: a hint word or a declared emergency = deliberate_mitigation, else unclear (rules never say probable_mistake)
+  failure_modes:            # the mesh failure modes the model may name (code: meaning). Rules read the structured response flag; the model reads the text.
+    UO: "upstream overflow: a connection-pool or pending-request limit rejected the call (reset reason: overflow)"
+    UC: "upstream connection termination: the connection was closed or reset mid-call"
+    UT: "upstream timeout: the route or request deadline fired (504)"
+    UH: "no healthy upstream: every host ejected or unready (503)"
+    URX: "retries exhausted: every retry attempt failed"
+    RL: "rate limited: the mesh local rate limiter shed the request (429)"
+  narrative:
+    max_words: 120
+    forbidden_patterns:     # the platform has no calibrated probability to quote: a narrative that states one is rejected
+      - "\\d+(\\.\\d+)?\\s*%\\s*(confiden|certain|sure|likel|chance|probab)"
+      - "(probab|likelihood|chance of|odds)"
+      - "(confidence|confident)\\s*(of|level|:|is|score)"
+      - "\\b(highly|very|most|more) (likely|probable)\\b"
+      - "\\d+\\s*(in|out of)\\s*\\d+\\s*(chance|odds)"
 
 guardrails:                 # enforced by code (core/agent/Guardrails), never by a prompt
   input:                    # untrusted text (logs, commit messages, PR text, span attributes): instructions in it are never followed

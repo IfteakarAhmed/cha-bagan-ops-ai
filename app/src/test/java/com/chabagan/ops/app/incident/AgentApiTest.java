@@ -64,6 +64,8 @@ class AgentApiTest {
         assertThat(types).contains("agent_step", "plan_proposed", "agent_run_finished");
         // default autonomy is L1 (suggest): the agent must not have requested any action
         assertThat(types).doesNotContain("action_requested", "action_executed");
+        // the default adapter is rules: no language model, so no advisory model reading is recorded
+        assertThat(types).doesNotContain("ai_assessment");
         // every agent step is recorded with the agent as actor
         for (JsonNode e : getJson(mvc, "/incidents/" + inc.incidentId() + "/timeline").get("events")) {
             if (e.get("type").asText().equals("agent_step")) {

@@ -69,11 +69,12 @@ public class AgentService {
     private final AgentConfigService config;
     private final AgentRuntimeState runtime;
     private final ReasonerSelector reasoners;
+    private final AdvisoryService advisory;
 
     public AgentService(IncidentLifecycle lifecycle, PlanService plans, ActionService actions, GateService gate,
             DatasetRepository datasets, EvidenceLookup evidence, VerificationService verification, EventLog events,
             RoleGuard roles, Clock clock, ObjectMapper mapper, JdbcTemplate jdbc, AgentConfigService config,
-            AgentRuntimeState runtime, ReasonerSelector reasoners) {
+            AgentRuntimeState runtime, ReasonerSelector reasoners, AdvisoryService advisory) {
         this.lifecycle = lifecycle;
         this.plans = plans;
         this.actions = actions;
@@ -89,6 +90,7 @@ public class AgentService {
         this.config = config;
         this.runtime = runtime;
         this.reasoners = reasoners;
+        this.advisory = advisory;
     }
 
     /** The effective autonomy of an incident: the kill switch wins, then a person's level, then the default. */
@@ -220,6 +222,17 @@ public class AgentService {
             }
             r.tokens += ex.tokens();
 
+            // advisory language-model readings (only when the llm adapter is configured, never at L0): stored beside the rules' result
+            if (level != Level.L0 && "llm".equals(sel.configured())) {
+                var ladder0 = gate.policy().decide(basis.facts().withTried(verification.tried(incidentId, null)));
+                String review = advise(r, cfg, snap, ai, sel, known, cite, causeText, basis.facts().causeKind(), basis.facts().target(),
+                        basis.facts().field(), ladder0.chosen().id(), ladder0.reason());
+                if (review != null) {
+                    r.said.add(review);
+                    return finish(r, "needs_review_model_disagreement", null, null, level, kill);
+                }
+            }
+
             // propose: the ladder decides the action; the adapter may restate it
             if (level == Level.L0) {
                 outcome = kill ? "observe_only_kill_switch" : "observe_only";
@@ -308,6 +321,59 @@ public class AgentService {
             rejectedEvent(r, s.decision, "agent run", null);
         }
         return finish(r, outcome, planId, planOut, level, kill);
+    }
+
+    /**
+     * The three advisory tasks. Records one agent_step and one ai_assessment event per task (plus agent_output_rejected for a
+     * reply the guardrail refused and adapter_fallback when the model did not answer). Returns null normally; returns the
+     * sentence for the operator when the model and the rules disagree: the incident is then flagged NEEDS_REVIEW (if the
+     * lifecycle allows it from where it is) and the run stops before any plan. Never changes a decision.
+     */
+    private String advise(Run r, AgentConfigService.Config cfg, Snapshot snap, AiReasoner ai, ReasonerSelector.Selection sel,
+            Set<String> known, List<String> cite, String causeText, String causeKind, String target, String field, String ladderAction,
+            String ladderReason) {
+        budget(r, cfg);
+        long t0 = System.nanoTime();
+        var results = advisory.assess(new AdvisoryService.Ctx(r.incidentId, snap.datasetId(), known, cite, causeKind, target, field,
+                causeText, ladderAction, ladderReason, ai, reasoners.rules(), cfg.llm().model(), cfg));
+        List<Decision> decisions = new ArrayList<>();
+        List<String> parts = new ArrayList<>();
+        List<String> disagreements = new ArrayList<>();
+        int tokens = 0;
+        for (var res : results) {
+            if (res.reply() != null) {
+                noteFallback(r, res.reply());
+                tokens += res.reply().tokens();
+            }
+            if (res.rejection() != null) {
+                decisions.add(res.rejection());
+                rejectedEvent(r, res.rejection(), "llm output (" + res.task() + ")", res.raw());
+            }
+            if (res.disagrees()) {
+                disagreements.add(res.task() + ": model '" + res.payload().get("model_reading") + "' vs rules '" + res.payload().get("rules_reading_value") + "'");
+            }
+            Map<String, Object> p = new LinkedHashMap<>(res.payload());
+            p.put("triggered_by", r.human.actor());
+            append(r, EventTypes.AI_ASSESSMENT, p);
+            parts.add(res.task() + "=" + res.payload().get("status") + (res.payload().get("comparison") == null ? "" : "/" + res.payload().get("comparison")));
+        }
+        if (decisions.isEmpty()) {
+            decisions.add(Decision.pass(Guardrails.OUTPUT, "Every model reply that arrived parsed, matched its schema and cited stored evidence."));
+        }
+        boolean modelAnswered = results.stream().noneMatch(AdvisoryService.Result::unavailable);
+        record(r, "advisory", "ai_assessment", Map.of("tasks", parts), false, null, decisions,
+                "Advisory model readings: " + String.join(", ", parts) + ". They never decide.", ms(t0), tokens,
+                modelAnswered ? "llm" : "rules", false);
+        r.tokens += tokens;
+        if (disagreements.isEmpty()) {
+            return null;
+        }
+        String why = "The language model and the rules disagree (" + String.join("; ", disagreements) + "). Rules decide; both readings are on the record and a person must review.";
+        if (snap.status() == IncidentStatus.ATTRIBUTED) {
+            lifecycle.apply(r.incidentId, AGENT, clock.now(), List.of(Step.transition(com.chabagan.ops.core.incident.Trigger.RETURN_TO_REVIEW, why)));
+            return why + " The incident is flagged NEEDS_REVIEW and I proposed no plan.";
+        }
+        return why + " The incident is " + snap.status() + ", which has no legal path to NEEDS_REVIEW, so the status is unchanged; I proposed no plan.";
     }
 
     private String request(Run r, String planId, Map<String, Object> first, Level level) {
@@ -510,7 +576,9 @@ public class AgentService {
         out.put("what_i_did", text);
         Map<String, Object> ad = new LinkedHashMap<>();
         ad.put("configured", s.configured());
-        ad.put("in_use", r.steps.stream().map(m -> String.valueOf(m.get("adapter"))).reduce((a, b) -> b).orElse(s.inUse()));
+        // never overclaim: if the rules answered in place of the model at any point in this run, the run says rules
+        ad.put("in_use", r.fallbackRecorded ? "rules"
+                : r.steps.stream().map(m -> String.valueOf(m.get("adapter"))).reduce((a, b) -> b).orElse(s.inUse()));
         ad.put("fallback_active", s.fallbackActive() || r.fallbackRecorded);
         ad.put("fallback_reason", s.fallbackReason());
         ad.put("is_language_model", "llm".equals(ad.get("in_use")));
