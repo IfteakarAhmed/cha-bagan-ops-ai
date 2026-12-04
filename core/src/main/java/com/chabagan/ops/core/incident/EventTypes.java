@@ -40,4 +40,13 @@ public final class EventTypes {
     public static final String ACTION_FAILED = "action_failed";
     /** R5: an executed action was taken back and the prior values restored. */
     public static final String ACTION_UNDONE = "action_undone";
+
+    // Agent (slice C2). Actor "agent" for steps; people for autonomy and kill-switch changes.
+    public static final String AGENT_STEP = "agent_step";
+    public static final String AGENT_INPUT_FLAGGED = "agent_input_flagged";
+    public static final String AGENT_OUTPUT_REJECTED = "agent_output_rejected";
+    public static final String AGENT_RUN_FINISHED = "agent_run_finished";
+    public static final String ADAPTER_FALLBACK = "adapter_fallback";
+    public static final String AUTONOMY_CHANGED = "autonomy_changed";
+    public static final String KILL_SWITCH_CHANGED = "kill_switch_changed";
 }
