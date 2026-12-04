@@ -24,7 +24,8 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 
 /** The incident lifecycle through the API, with the events it leaves behind. Needs the compose database. */
-@SpringBootTest
+@SpringBootTest(properties = {"ops.agent.path=src/test/resources/gate/agent-open.yaml",
+        "ops.safety.path=src/test/resources/gate/safety-open.yaml"})
 @AutoConfigureMockMvc
 class IncidentLifecycleApiTest {
 

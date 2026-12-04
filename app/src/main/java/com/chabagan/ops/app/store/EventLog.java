@@ -88,6 +88,13 @@ public class EventLog {
         return jdbc.query("SELECT " + COLUMNS + " FROM events WHERE stream_id = ? ORDER BY seq", this::row, streamId);
     }
 
+    /** How many events of a type were written at or after {@code since}, across all incident streams. */
+    public int countSince(String type, Instant since) {
+        Integer n = jdbc.queryForObject("SELECT count(*) FROM events WHERE stream_type = 'incident' AND type = ? AND at >= ?",
+                Integer.class, type, OffsetDateTime.ofInstant(since, ZoneOffset.UTC));
+        return n == null ? 0 : n;
+    }
+
     /** The newest event of a type across all streams. */
     public Optional<Stored> latestOfType(String type) {
         return jdbc.query("SELECT " + COLUMNS + " FROM events WHERE type = ? ORDER BY id DESC LIMIT 1",

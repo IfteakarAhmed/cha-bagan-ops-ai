@@ -190,7 +190,7 @@ public class FixtureDecoder {
         ScenarioContext context = new ScenarioContext(datasetId, path, text(root.get("scenario")),
                 text(root.get("title")), text(root.get("reading")), windowStart, windowEnd, step, decision,
                 dir.services(), plainList(ctx.get("edge_path")), text(ctx.get("declared_emergency_pattern")),
-                facts(ctx));
+                facts(ctx, root));
 
         return new Decoded(format, context, directorySource(root), dir.fingerprint(), requests, keptSamples,
                 logsU.kept(), spansU.kept(), revU.kept(), chgU.kept(), counts, dropped, flagCounts,
@@ -475,7 +475,7 @@ public class FixtureDecoder {
 
     // ------------------------------------------------------------------ helpers
 
-    private Map<String, Object> facts(JsonNode ctx) {
+    private Map<String, Object> facts(JsonNode ctx, JsonNode root) {
         Set<String> structured = Set.of("services", "edge_path", "declared_emergency_pattern", "decision_time");
         Map<String, Object> facts = new LinkedHashMap<>();
         ctx.fields().forEachRemaining(f -> {
@@ -483,6 +483,10 @@ public class FixtureDecoder {
                 facts.put(f.getKey(), plain(f.getValue()));
             }
         });
+        // The fixture's own explanatory notes (Section 17 corrections): kept so they can be quoted, labelled as the fixture's.
+        if (root.get("corrections") != null && root.get("corrections").isArray() && !facts.containsKey("fixture_notes")) {
+            facts.put("fixture_notes", plainList(root.get("corrections")));
+        }
         return facts;
     }
 
