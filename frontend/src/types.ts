@@ -1,7 +1,9 @@
-// API types. Bodies are snake_case (Section 12).
-// CONFIRMED shapes (already on main): /readyz, /services, /slo, /scenarios, /scenarios/replay,
-// /scenarios/{id}/indicator. UNCONFIRMED (written by the UI, to be checked against docs/API-CONTRACT.md
-// once A6 lands): incidents, attribution, history, `pipeline` on scenarios, `ai` in /readyz.
+// API types. Backend Jackson uses SNAKE_CASE (Section 12).
+// CONFIRMED against origin/main controllers & core records:
+//   /readyz, /services, /slo (GET/PUT), /scenarios, /scenarios/replay,
+//   /scenarios/{id}/indicator, /scenarios/{id}/attribution, /scenarios/{id}/impact
+// MOCK-ONLY (not yet on origin/main):
+//   GET /incidents, GET /incidents/{id}, GET /history/{id}, ScenarioFile.pipeline, Readyz.checks.ai
 
 export const ROLES = ['SRE on call', 'Platform engineer', 'Service owner', 'Engineering manager'] as const
 export type Role = (typeof ROLES)[number]
@@ -245,9 +247,175 @@ export interface ReplayResult {
   now: string
 }
 
-// ---- incidents ----
-export const SEVERITIES = ['SEV1', 'SEV2', 'SEV3', 'SEV4'] as const
-export type Severity = (typeof SEVERITIES)[number]
+// ---- attribution (R2, matches core/attribution/Attribution.java + AttributionService.View) ----
+export interface MetricRef {
+  name: string
+  series_ids: string[]
+  total: number
+}
+export interface MechanismRef {
+  id: string
+  description: string
+  distinguishing_metric: MetricRef | null
+  early_signal: MetricRef | null
+}
+export interface CauseObject {
+  kind: string
+  name: string
+  subset: string | null
+  applies_to: string | null
+  scoped_by: string | null
+  edge_path: boolean | null
+  user_visible: boolean
+  directory_listed: boolean
+}
+export interface FieldChange {
+  field: string
+  previous_value: string | null
+  current_value: string | null
+  revision_id: string | null
+}
+export interface ChangeEventRef {
+  commit_sha: string
+  repository: string | null
+  path: string | null
+  author: string | null
+  committed_at: string | null
+  merged_at: string | null
+  synced_at: string | null
+  effective_at: string | null
+  effective_basis: string | null
+  message: string | null
+  message_note: string | null
+  emergency: boolean
+  revision_ids: string[]
+}
+export interface EvidenceRef {
+  id: string
+  what: string
+  stand_in: boolean
+  raw?: unknown
+}
+export interface AttributionEvidence {
+  metrics: EvidenceRef[]
+  logs: EvidenceRef[]
+  spans: EvidenceRef[]
+}
+export interface RuledOut {
+  candidate: string
+  reason: string
+  record_id: string | null
+}
+export interface NotTheCause {
+  entity: string
+  reason: string
+}
+export interface MissingEvidence {
+  kind: string
+  what: string
+}
+export interface Attribution {
+  dataset_id: string
+  status: string
+  processing: string
+  cause_kind: string | null
+  symptom_service: string | null
+  failure_mode: string | null
+  failure_mode_description: string | null
+  mechanism: MechanismRef | null
+  object: CauseObject | null
+  fields: FieldChange[]
+  change_event: ChangeEventRef | null
+  evidence: AttributionEvidence
+  ruled_out: RuledOut[]
+  not_the_cause: NotTheCause[]
+  missing_evidence: MissingEvidence[]
+  review_question: string | null
+  summary: string
+  decision_time: string | null
+  notes: string[]
+  failing_services: string[]
+}
+
+// ---- impact (R3, matches core/impact/Impact.java, BlastRadius.java, Severity.java) ----
+export interface AffectedService {
+  service: string
+  role: string
+  hops: number
+  edge_path: boolean | null
+  via: string | null
+  limit: string | null
+}
+export interface AffectedRoute {
+  route: string
+  requests: number
+  errors: number
+  error_rate: number
+}
+export interface NotAffected {
+  service: string
+  reason: string
+}
+export interface BlastRadiusData {
+  scope: string
+  basis: string
+  services: AffectedService[]
+  instances: string[]
+  routes: AffectedRoute[]
+  healthy_routes: string[]
+  not_affected: NotAffected[]
+  notes: string[]
+}
+export interface SeverityFactor {
+  rule: string
+  matched: boolean
+  detail: string
+}
+export interface SeverityInfo {
+  level: string
+  reason: string
+  factors: SeverityFactor[]
+}
+export interface ErrorRates {
+  internal: Indicator | null
+  user_visible: Indicator | null
+  path: string | null
+  note: string | null
+}
+export interface RetryAmplification {
+  available: boolean
+  note: string | null
+  attempts_sent: number
+  retries: number
+  retries_succeeded: number
+  user_visible_failures: number
+  failed_attempts: number
+  failed_attempt_rate: number
+  attempts_per_failed_request: number
+  load_amplification: number
+  formulas: string[]
+}
+export interface Impact {
+  service: string
+  error_rates: ErrorRates | null
+  retry: RetryAmplification | null
+  blast_radius: BlastRadiusData | null
+  severity: SeverityInfo | null
+}
+export interface AttributionView {
+  incident_id: string
+  dataset_id: string
+  scenario: string
+  incident_status: string
+  attribution: Attribution
+  history_event: Record<string, unknown> | null
+  review: Record<string, unknown> | null
+  impact: Impact | null
+  severity: Record<string, unknown> | null
+}
+
+// ---- incidents & history (MOCK-ONLY until backend adds list/detail/history endpoints) ----
+export const SEVERITIES = ['SEV-1', 'SEV-2', 'SEV-3', 'UNATTRIBUTED'] as const
 export const STATUSES = [
   'DETECTED',
   'ATTRIBUTING',
@@ -265,65 +433,19 @@ export interface Incident {
   title: string
   service: string
   dataset_id: string
-  severity: Severity
-  status: IncidentStatus
+  severity: string
+  status: string
   detected_at: string
   updated_at: string
 }
-export interface BlastItem {
-  service: string
-  relation: string
-  owner: string | null
-  edge_path: boolean
-  impact: string
-}
 export interface IncidentDetail extends Incident {
   severity_reason: string
-  blast_radius: BlastItem[]
 }
 export interface IncidentPatch {
-  severity?: Severity
-  status?: IncidentStatus
+  severity?: string
+  status?: string
   reason: string
 }
-
-export type EvidenceKind = 'metric' | 'log' | 'span' | 'change'
-export interface Evidence {
-  id: string
-  kind: EvidenceKind
-  summary: string
-  raw?: unknown
-}
-export interface FieldChange {
-  field: string
-  old: string
-  new: string
-}
-export interface CommitInfo {
-  sha: string
-  author: string
-  message: string
-  committed_at: string
-  merged_at: string | null
-  synced_at: string | null
-}
-export interface RuledOut {
-  revision_id: string
-  commit_sha: string
-  reason: string
-}
-export interface Attribution {
-  incident_id: string
-  state: 'generated' | 'confirmed' | 'declined'
-  cause_kind: string
-  object: string
-  changes: FieldChange[]
-  commit: CommitInfo
-  narrative: string
-  evidence: Evidence[]
-  ruled_out: RuledOut[]
-}
-
 export interface HistoryEvent {
   id: number
   type: string

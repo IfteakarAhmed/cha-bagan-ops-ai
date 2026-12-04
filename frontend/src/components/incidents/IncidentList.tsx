@@ -1,7 +1,8 @@
 import { useState } from 'react'
-import { api } from '../../api'
+import { api, MOCK_PANEL } from '../../api'
 import { usePoll } from '../../hooks/usePoll'
 import { bst } from '../../lib/time'
+import { Badge } from '../ui/Badge'
 import { Card } from '../ui/Card'
 import { ErrorNote } from '../ui/ErrorNote'
 import { Filters, type IncidentFilters } from './Filters'
@@ -12,13 +13,15 @@ export function IncidentList({ selected, onSelect }: { selected: string | null; 
   const [f, setF] = useState<IncidentFilters>({ severity: '', status: '', service: '' })
   const all = list.data ?? []
   const services = [...new Set(all.map((i) => i.service))].sort()
+  const severities = [...new Set(all.map((i) => i.severity))].sort()
+  const statuses = [...new Set(all.map((i) => i.status))].sort()
   const shown = all.filter((i) => (!f.severity || i.severity === f.severity) && (!f.status || i.status === f.status) && (!f.service || i.service === f.service))
 
   return (
-    <Card title={`Incidents (${shown.length})`} aside={null}>
-      <Filters value={f} services={services} onChange={setF} />
+    <Card title={`Incidents (${shown.length})`} aside={MOCK_PANEL.incidents && <Badge tone="warn">mock</Badge>}>
+      <Filters value={f} services={services} severities={severities} statuses={statuses} onChange={setF} />
       <div className="mt-3">
-        <ErrorNote message={list.error} />
+        <ErrorNote error={list.error} />
         {list.data && shown.length === 0 && <p className="text-sm text-slate-500">{all.length ? 'No incident matches the filters.' : 'No incidents yet. Replay a scenario first.'}</p>}
         <ul className="space-y-2">
           {shown.map((i) => (

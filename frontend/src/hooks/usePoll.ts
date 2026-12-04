@@ -1,17 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { toErrorInfo, type ErrorInfo } from '../api'
 
 export const POLL_MS = 2000
 
 export interface Polled<T> {
   data: T | null
-  error: string | null
+  error: ErrorInfo | null
   refresh: () => void
 }
 
 /** Calls `fn` now and every 2 s. A null key pauses polling. The last good data stays visible on errors. */
 export function usePoll<T>(fn: () => Promise<T>, key: string | null, intervalMs = POLL_MS): Polled<T> {
   const [data, setData] = useState<T | null>(null)
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<ErrorInfo | null>(null)
   const fnRef = useRef(fn)
   useEffect(() => {
     fnRef.current = fn
@@ -25,7 +26,7 @@ export function usePoll<T>(fn: () => Promise<T>, key: string | null, intervalMs 
         setError(null)
       }
     } catch (e) {
-      if (!isCancelled()) setError(e instanceof Error ? e.message : String(e))
+      if (!isCancelled()) setError(toErrorInfo(e))
     }
   }, [])
 

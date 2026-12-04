@@ -1,10 +1,12 @@
+import { MOCK_PANEL } from '../../api'
 import type { HistoryEvent } from '../../types'
 import { bst } from '../../lib/time'
+import { Badge } from '../ui/Badge'
 import { Card } from '../ui/Card'
 
 export function HistoryTimeline({ events }: { events: HistoryEvent[] }) {
   return (
-    <Card title="History">
+    <Card title="History" aside={MOCK_PANEL.history && <Badge tone="warn">mock</Badge>}>
       {events.length === 0 && <p className="text-sm text-slate-500">No history recorded.</p>}
       <ol className="space-y-3 border-l border-slate-700 pl-4">
         {events.map((e) => (

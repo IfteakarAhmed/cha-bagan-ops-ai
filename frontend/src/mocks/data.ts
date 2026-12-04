@@ -1,6 +1,6 @@
 // Mock data for VITE_USE_MOCKS=true. Scenario A and B numbers come from docs/statement.md (Appendix A/C, Section 17)
-// and fixtures/corrected/scenario-A.compact.json. Not used when the real API is on.
-import type { Attribution, ExclusionRule, LadderTier, SloConfig } from '../types'
+// and fixtures/corrected/scenario-A.compact.json. Shapes match origin/main backend records.
+import type { AttributionView, ExclusionRule, LadderTier, ServiceEntry, SloConfig } from '../types'
 
 export const DECISION_TIME = '2026-12-02T20:05:00Z' // 2026-12-03 02:05:00 +06:00
 
@@ -11,7 +11,6 @@ export interface MockDataset {
   file: string
   total: number
   errors: number
-  /** What each exclusion would remove from the raw population (requests, of which failed). */
   rules: Record<string, { removed: number; errors: number }>
   service: string
   incident_id: string
@@ -40,6 +39,17 @@ export const DATASETS: MockDataset[] = [
     service: 'payments-api',
     incident_id: 'INC-B-0001',
   },
+]
+
+export const SERVICES: ServiceEntry[] = [
+  { id: 'gateway-edge', name: 'Gateway Edge', owner: 'TEAM-PLATFORM', edge_path: true, known: true, observed_in: null },
+  { id: 'payments-api', name: 'Payments API', owner: 'TEAM-PAYMENTS', edge_path: true, known: true, observed_in: null },
+  { id: 'ledger-service', name: 'Ledger Service', owner: 'TEAM-LEDGER', edge_path: true, known: true, observed_in: null },
+  { id: 'kyc-service', name: 'KYC Service', owner: 'TEAM-RISK', edge_path: true, known: true, observed_in: null },
+  { id: 'fx-rates-service', name: 'FX Rates Service', owner: 'TEAM-PLATFORM', edge_path: true, known: true, observed_in: null },
+  { id: 'fx-rates-cache', name: 'FX Rates Cache', owner: 'TEAM-PLATFORM', edge_path: false, known: true, observed_in: null },
+  { id: 'settlement-service', name: 'Settlement Service', owner: 'TEAM-SETTLEMENT', edge_path: false, known: true, observed_in: null },
+  { id: 'notification-service', name: 'Notification Service', owner: 'TEAM-PLATFORM', edge_path: false, known: true, observed_in: null },
 ]
 
 export const RULE_TEXT: Record<string, { description: string; explain: (n: number) => string }> = {
@@ -89,91 +99,200 @@ export const initialSlo = (): SloConfig => ({
   last_change_event_id: null,
 })
 
-export const ATTRIBUTION_A: Attribution = {
+export const ATTRIBUTION_VIEW_A: AttributionView = {
   incident_id: 'INC-A-0001',
-  state: 'generated',
-  cause_kind: 'config_change',
-  object: 'DestinationRule/ledger-service',
-  changes: [
-    { field: 'trafficPolicy.connectionPool.tcp.maxConnections', old: '200', new: '20' },
-    { field: 'trafficPolicy.connectionPool.http.http1MaxPendingRequests', old: '1024', new: '10' },
-  ],
-  commit: {
-    sha: 'a41f9c2',
-    author: 'farhana.akter@kolapata.example',
-    message: 'hotfix: cap ledger upstream connections during freeze',
-    committed_at: '2026-12-02T19:55:00Z',
-    merged_at: '2026-12-02T19:55:30Z',
-    synced_at: '2026-12-02T19:56:00Z',
+  dataset_id: 'ds-a-corrected',
+  scenario: 'A',
+  incident_status: 'ATTRIBUTING',
+  history_event: null,
+  review: null,
+  severity: null,
+  attribution: {
+    dataset_id: 'ds-a-corrected',
+    status: 'ATTRIBUTED',
+    processing: 'generated',
+    cause_kind: 'CONFIG_CHANGE',
+    symptom_service: 'payments-api',
+    failure_mode: 'UPSTREAM_OVERFLOW',
+    failure_mode_description: 'Upstream connection/pending queue overflow (503 UO)',
+    mechanism: {
+      id: 'connection-pool-overflow',
+      description: 'Circuit breaker connection pool cap lowered below traffic demand',
+      distinguishing_metric: { name: 'envoy_cluster_upstream_rq_pending_overflow', series_ids: ['MET-A4'], total: 4260 },
+      early_signal: { name: 'envoy_cluster_upstream_cx_overflow', series_ids: ['MET-A3'], total: 4688 },
+    },
+    object: {
+      kind: 'DestinationRule',
+      name: 'ledger-service',
+      subset: null,
+      applies_to: 'ledger-service',
+      scoped_by: null,
+      edge_path: true,
+      user_visible: true,
+      directory_listed: true,
+    },
+    fields: [
+      { field: 'trafficPolicy.connectionPool.tcp.maxConnections', previous_value: '200', current_value: '20', revision_id: 'CFG-014' },
+      { field: 'trafficPolicy.connectionPool.http.http1MaxPendingRequests', previous_value: '1024', current_value: '10', revision_id: 'CFG-014' },
+    ],
+    change_event: {
+      commit_sha: 'a41f9c2',
+      repository: 'infra/mesh',
+      path: 'destinationrules/ledger-service.yaml',
+      author: 'farhana.akter@kolapata.example',
+      committed_at: '2026-12-02T19:55:00Z',
+      merged_at: '2026-12-02T19:55:30Z',
+      synced_at: '2026-12-02T19:56:00Z',
+      effective_at: '2026-12-02T19:56:00Z',
+      effective_basis: 'synced_at',
+      message: 'hotfix: cap ledger upstream connections during freeze',
+      message_note: null,
+      emergency: false,
+      revision_ids: ['CFG-014'],
+    },
+    evidence: {
+      metrics: [
+        {
+          id: 'MET-A3',
+          what: 'envoy_cluster_upstream_cx_overflow = 4,688 (early signal)',
+          stand_in: false,
+          raw: {
+            id: 'MET-A3',
+            name: 'envoy_cluster_upstream_cx_overflow',
+            labels: { cluster: 'outbound|8080||ledger-service.payments.svc.cluster.local', reporter: 'source', workload: 'payments-api' },
+            window_start: '2026-12-03T02:00:00+06:00',
+            window_end: '2026-12-03T02:05:00+06:00',
+            value: 4688,
+          },
+        },
+        {
+          id: 'MET-A4',
+          what: 'envoy_cluster_upstream_rq_pending_overflow = 4,260 (counts the 503s)',
+          stand_in: false,
+          raw: { id: 'MET-A4', name: 'envoy_cluster_upstream_rq_pending_overflow', window_start: '2026-12-03T02:00:00+06:00', window_end: '2026-12-03T02:05:00+06:00', value: 4260 },
+        },
+      ],
+      logs: [
+        {
+          id: 'LOG-A1',
+          what: 'payments-api: upstream reset reason overflow, 503 UO',
+          stand_in: false,
+          raw: {
+            id: 'LOG-A1',
+            timestamp: '2026-12-03T02:04:01+06:00',
+            service: 'payments-api',
+            level: 'warn',
+            message: '{"lib":"envoy-proxy","msg":"upstream connect error or disconnect/reset before headers. reset reason: overflow","upstream":"ledger-service","code":503}',
+            trace_id: 'tr-a01',
+            response_flags: 'UO',
+            upstream_cluster: 'outbound|8080||ledger-service.payments.svc.cluster.local',
+            request_id: 'a-0001-7f3c',
+            reporter: 'source',
+          },
+        },
+      ],
+      spans: [
+        {
+          id: 'SPN-A3',
+          what: 'payments-api CLIENT span to ledger-service: status ERROR',
+          stand_in: false,
+          raw: { id: 'SPN-A3', trace_id: 'tr-a01', span_id: 'a1-cli', parent_span_id: 'a1-pay', service: 'payments-api', span_kind: 'CLIENT', status_code: 'ERROR' },
+        },
+      ],
+    },
+    ruled_out: [
+      {
+        candidate: 'CFG-009 / 7c21e0b',
+        record_id: 'CFG-009',
+        reason: 'older revision on the same object (100 → 200, 2026-11-27): it raised the pool and was in place for days before the failures began',
+      },
+    ],
+    not_the_cause: [],
+    missing_evidence: [],
+    review_question: null,
+    summary:
+      'ledger-service connection pool was cut from 200 to 20 connections at 01:56 +06:00. payments-api overflowed it and the proxy failed fast with 503 UO: 4,260 pending-overflow events match the 4,260 edge errors.',
+    decision_time: DECISION_TIME,
+    notes: [],
+    failing_services: ['ledger-service'],
   },
-  narrative:
-    'ledger-service connection pool was cut from 200 to 20 connections at 01:56 +06:00. payments-api overflowed it and the proxy failed fast with 503 UO: 4,260 pending-overflow events match the 4,260 edge errors.',
-  evidence: [
-    {
-      id: 'MET-A3',
-      kind: 'metric',
-      summary: 'envoy_cluster_upstream_cx_overflow = 4,688 (early signal)',
-      raw: {
-        id: 'MET-A3',
-        name: 'envoy_cluster_upstream_cx_overflow',
-        labels: { cluster: 'outbound|8080||ledger-service.payments.svc.cluster.local', reporter: 'source', workload: 'payments-api' },
-        window_start: '2026-12-03T02:00:00+06:00',
-        window_end: '2026-12-03T02:05:00+06:00',
-        value: 4688,
-      },
+  impact: {
+    service: 'payments-api',
+    error_rates: null,
+    retry: null,
+    blast_radius: {
+      scope: 'SERVICE_WIDE',
+      basis: 'real call direction along edge dependency graph from ledger-service',
+      services: [
+        { service: 'ledger-service', role: 'origin', hops: 0, edge_path: true, via: null, limit: null },
+        { service: 'payments-api', role: 'caller', hops: 1, edge_path: true, via: 'payments-api -> ledger-service', limit: null },
+        { service: 'gateway-edge', role: 'caller', hops: 2, edge_path: true, via: 'gateway-edge -> payments-api -> ledger-service', limit: null },
+      ],
+      instances: [],
+      routes: [{ route: '/v1/payments/charge', requests: 18000, errors: 4260, error_rate: 0.2367 }],
+      healthy_routes: ['/v1/payments/status'],
+      not_affected: [
+        { service: 'kyc-service', reason: 'sibling branch: it neither calls nor is called by ledger-service' },
+        { service: 'settlement-service', reason: 'not on the edge request path: no call path to ledger-service' },
+      ],
+      notes: [],
     },
-    {
-      id: 'MET-A4',
-      kind: 'metric',
-      summary: 'envoy_cluster_upstream_rq_pending_overflow = 4,260 (counts the 503s)',
-      raw: { id: 'MET-A4', name: 'envoy_cluster_upstream_rq_pending_overflow', window_start: '2026-12-03T02:00:00+06:00', window_end: '2026-12-03T02:05:00+06:00', value: 4260 },
+    severity: {
+      level: 'SEV-1',
+      reason: '14.2% user-visible error rate at the edge (142× burn) on the payment path; budget consumed rapidly',
+      factors: [{ rule: 'edge-burn-tier-1', matched: true, detail: 'observed 5m burn 142× on user-facing payment path' }],
     },
-    {
-      id: 'LOG-A1',
-      kind: 'log',
-      summary: 'payments-api: upstream reset reason overflow, 503 UO',
-      raw: {
-        id: 'LOG-A1',
-        timestamp: '2026-12-03T02:04:01+06:00',
-        service: 'payments-api',
-        level: 'warn',
-        message: '{"lib":"envoy-proxy","msg":"upstream connect error or disconnect/reset before headers. reset reason: overflow","upstream":"ledger-service","code":503}',
-        trace_id: 'tr-a01',
-        response_flags: 'UO',
-        upstream_cluster: 'outbound|8080||ledger-service.payments.svc.cluster.local',
-        request_id: 'a-0001-7f3c',
-        reporter: 'source',
-      },
+  },
+}
+
+export const ATTRIBUTION_VIEW_B: AttributionView = {
+  incident_id: 'INC-B-0001',
+  dataset_id: 'ds-b-corrected',
+  scenario: 'B',
+  incident_status: 'DETECTED',
+  history_event: null,
+  review: null,
+  severity: null,
+  attribution: {
+    dataset_id: 'ds-b-corrected',
+    status: 'DECLINED',
+    processing: 'generated',
+    cause_kind: 'CANARY_ROUTE',
+    symptom_service: 'payments-api',
+    failure_mode: 'CANARY_ONLY',
+    failure_mode_description: 'Errors confined to active canary route',
+    mechanism: null,
+    object: { kind: 'VirtualService', name: 'payments-api', subset: 'canary', applies_to: 'payments-api', scoped_by: 'rollout=canary', edge_path: true, user_visible: false, directory_listed: true },
+    fields: [],
+    change_event: null,
+    evidence: { metrics: [], logs: [], spans: [] },
+    ruled_out: [],
+    not_the_cause: [],
+    missing_evidence: [{ kind: 'user_visible_impact', what: 'stable user-visible error rate is 0.07% (inside 99.9% objective)' }],
+    review_question: 'Canary traffic fails 100% while stable traffic is healthy. Confirm canary rollback?',
+    summary: 'Only canary traffic is failing (4,242 requests excluded). User-visible indicator remains inside the SLO.',
+    decision_time: DECISION_TIME,
+    notes: [],
+    failing_services: ['payments-api'],
+  },
+  impact: {
+    service: 'payments-api',
+    error_rates: null,
+    retry: null,
+    blast_radius: {
+      scope: 'CANARY_SUBSET',
+      basis: 'confined to rollout=canary subset',
+      services: [{ service: 'payments-api', role: 'origin', hops: 0, edge_path: true, via: null, limit: 'subset canary' }],
+      instances: [],
+      routes: [],
+      healthy_routes: ['/v1/payments/charge', '/v1/payments/status'],
+      not_affected: [{ service: 'ledger-service', reason: 'stable traffic is healthy; only the canary subset fails' }],
+      notes: [],
     },
-    {
-      id: 'SPN-A3',
-      kind: 'span',
-      summary: 'payments-api CLIENT span to ledger-service: status ERROR',
-      raw: { id: 'SPN-A3', trace_id: 'tr-a01', span_id: 'a1-cli', parent_span_id: 'a1-pay', service: 'payments-api', span_kind: 'CLIENT', status_code: 'ERROR' },
+    severity: {
+      level: 'SEV-3',
+      reason: 'only canary traffic fails; stable user-visible rate is inside the objective',
+      factors: [{ rule: 'canary-confined', matched: true, detail: 'stable burn 0.7× < page threshold' }],
     },
-    {
-      id: 'CFG-014',
-      kind: 'change',
-      summary: 'commit a41f9c2 by farhana.akter, synced 01:56 +06:00',
-      raw: {
-        id: 'CFG-014',
-        repository: 'infra/mesh',
-        path: 'destinationrules/ledger-service.yaml',
-        field: 'trafficPolicy.connectionPool.tcp.maxConnections',
-        previous_value: '200',
-        current_value: '20',
-        commit_sha: 'a41f9c2',
-        committed_at: '2026-12-03T01:55:00+06:00',
-        merged_at: '2026-12-03T01:55:30+06:00',
-        synced_at: '2026-12-03T01:56:00+06:00',
-      },
-    },
-  ],
-  ruled_out: [
-    {
-      revision_id: 'CFG-009',
-      commit_sha: '7c21e0b',
-      reason: 'older revision on the same object (100 → 200, 2026-11-27): it raised the pool and was in place for days before the failures began',
-    },
-  ],
+  },
 }

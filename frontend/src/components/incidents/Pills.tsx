@@ -1,10 +1,15 @@
-import type { IncidentStatus, Severity } from '../../types'
 import { Badge, type Tone } from '../ui/Badge'
 
-const SEV: Record<Severity, Tone> = { SEV1: 'bad', SEV2: 'warn', SEV3: 'info', SEV4: 'neutral' }
+function sevTone(s: string): Tone {
+  const u = s.toUpperCase()
+  if (u.includes('1')) return 'bad'
+  if (u.includes('2')) return 'warn'
+  if (u.includes('3')) return 'info'
+  return 'neutral'
+}
 
-export const SeverityPill = ({ s }: { s: Severity }) => <Badge tone={SEV[s]}>{s}</Badge>
+export const SeverityPill = ({ s }: { s: string }) => <Badge tone={sevTone(s)}>{s}</Badge>
 
-export const StatusPill = ({ s }: { s: IncidentStatus }) => (
+export const StatusPill = ({ s }: { s: string }) => (
   <Badge tone={s === 'RESOLVED' ? 'good' : s === 'ESCALATED' || s === 'NEEDS_REVIEW' ? 'warn' : 'neutral'}>{s}</Badge>
 )

@@ -20,11 +20,25 @@ function Select({ label, value, options, onChange }: { label: string; value: str
   )
 }
 
-export function Filters({ value, services, onChange }: { value: IncidentFilters; services: string[]; onChange: (f: IncidentFilters) => void }) {
+export function Filters({
+  value,
+  services,
+  severities,
+  statuses,
+  onChange,
+}: {
+  value: IncidentFilters
+  services: string[]
+  severities: string[]
+  statuses: string[]
+  onChange: (f: IncidentFilters) => void
+}) {
+  const sevOpts = [...new Set([...SEVERITIES, ...severities])]
+  const statusOpts = [...new Set([...STATUSES, ...statuses])]
   return (
     <div className="flex flex-wrap gap-4">
-      <Select label="Severity" value={value.severity} options={SEVERITIES} onChange={(severity) => onChange({ ...value, severity })} />
-      <Select label="Status" value={value.status} options={STATUSES} onChange={(status) => onChange({ ...value, status })} />
+      <Select label="Severity" value={value.severity} options={sevOpts} onChange={(severity) => onChange({ ...value, severity })} />
+      <Select label="Status" value={value.status} options={statusOpts} onChange={(status) => onChange({ ...value, status })} />
       <Select label="Service" value={value.service} options={services} onChange={(service) => onChange({ ...value, service })} />
     </div>
   )

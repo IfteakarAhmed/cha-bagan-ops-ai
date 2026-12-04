@@ -12,11 +12,11 @@ import type {
   SloPatch,
 } from '../types'
 import { compute } from './compute'
-import { ATTRIBUTION_A, DATASETS, DECISION_TIME, initialSlo, type MockDataset } from './data'
+import { ATTRIBUTION_VIEW_A, ATTRIBUTION_VIEW_B, DATASETS, DECISION_TIME, initialSlo, SERVICES, type MockDataset } from './data'
 
 const STAGES = ['Collect', 'Observe', 'Correlate', 'Attribute', 'Decide', 'Remediate', 'Verify', 'Learn']
 const STAGE_MS = 1200
-const STOP_AFTER = 4 // the chain ends at Decide: a plan needs approval
+const STOP_AFTER = 4
 
 const slo: SloConfig = initialSlo()
 const replayedAt = new Map<string, number>()
@@ -56,26 +56,19 @@ function load(ds: MockDataset) {
     title: a ? 'payments-api failing: ledger-service connection pool collapsed' : 'payments-api canary route failing',
     service: ds.service,
     dataset_id: ds.dataset_id,
-    severity: a ? 'SEV1' : 'SEV3',
+    severity: a ? 'SEV-1' : 'SEV-3',
     status: a ? 'ATTRIBUTING' : 'DETECTED',
     detected_at: '2026-12-02T20:00:30Z',
     updated_at: DECISION_TIME,
     severity_reason: a
       ? '14.2% user-visible error rate at the edge (142× burn) on the payment path; budget consumed within 5 minutes'
       : 'only canary traffic fails; stable user-visible rate is inside the objective',
-    blast_radius: a
-      ? [
-          { service: 'ledger-service', relation: 'root (changed object)', owner: 'TEAM-LEDGER', edge_path: true, impact: 'receives at most 20 concurrent connections' },
-          { service: 'payments-api', relation: 'direct caller', owner: 'TEAM-PAYMENTS', edge_path: true, impact: '14.2% of user-visible requests fail with 503' },
-          { service: 'gateway-edge', relation: 'upstream of caller', owner: 'TEAM-PLATFORM', edge_path: true, impact: 'surfaces the errors to users' },
-        ]
-      : [{ service: 'payments-api', relation: 'canary route', owner: 'TEAM-PAYMENTS', edge_path: true, impact: 'canary fails 100%; excluded from the indicator' }],
   })
   const who = 'system'
   event(ds.incident_id, 'incident_detected', who, 'platform', `anomaly first observed on ${ds.service}`, '2026-12-02T20:00:30Z')
   event(ds.incident_id, 'indicator_computed', who, 'platform', 'indicator, exclusions and burn rate computed', DECISION_TIME)
-  if (a) event(ds.incident_id, 'cause_attributed', who, 'platform', 'DestinationRule/ledger-service maxConnections 200 → 20 (a41f9c2); 5 evidence links', DECISION_TIME)
-  event(ds.incident_id, 'severity_changed', who, 'platform', `severity set to ${a ? 'SEV1' : 'SEV3'}`, DECISION_TIME, { before: null, after: a ? 'SEV1' : 'SEV3' })
+  if (a) event(ds.incident_id, 'cause_attributed', who, 'platform', 'DestinationRule/ledger-service maxConnections 200 → 20 (a41f9c2); 4 evidence links', DECISION_TIME)
+  event(ds.incident_id, 'severity_changed', who, 'platform', `severity set to ${a ? 'SEV-1' : 'SEV-3'}`, DECISION_TIME, { before: null, after: a ? 'SEV-1' : 'SEV-3' })
 }
 
 const byDataset = (id: string) => DATASETS.find((d) => d.dataset_id === id || d.scenario === id)
@@ -121,14 +114,16 @@ function replay(file: string): ReplayResult {
 }
 
 function putSlo(p: SloPatch) {
-  if (p.service && p.service !== slo.services[0].service) throw notFound('service', p.service)
-  const s = slo.services[0]
+  const target = p.service ? slo.services.find((x) => x.service === p.service) : slo.services[0]
+  if (!target) throw notFound('service', p.service ?? '')
   if (p.objective !== undefined) {
-    if (!(p.objective > 0 && p.objective < 1)) throw new ApiError(400, { error: 'invalid_value', message: `objective must be between 0 and 1 (exclusive), got ${p.objective}`, detail: { field: 'objective' } })
-    s.objective = p.objective
-    s.error_budget_fraction = 1 - p.objective
+    if (!(p.objective > 0 && p.objective < 1)) {
+      throw new ApiError(400, { error: 'invalid_value', message: `objective must be between 0 and 1 (exclusive), got ${p.objective}`, detail: { field: 'objective' } })
+    }
+    target.objective = p.objective
+    target.error_budget_fraction = 1 - p.objective
   }
-  if (p.window_days !== undefined) s.window_days = p.window_days
+  if (p.window_days !== undefined) target.window_days = p.window_days
   if (p.long_window_assumption) slo.long_window_assumption = p.long_window_assumption
   for (const [id, enabled] of Object.entries(p.exclusions ?? {})) {
     const r = slo.exclusions.find((e) => e.id === id)
@@ -158,8 +153,8 @@ function putSlo(p: SloPatch) {
 async function route(req: Req): Promise<unknown> {
   const { method, path, query, body } = req
   const seg = path.split('/').filter(Boolean).map(decodeURIComponent)
-  if (method === 'GET' && path === '/readyz') return { status: 'UP', profile: 'mock', checks: { database: 'UP', ai: 'UP (rules adapter, mock)' } }
-  if (method === 'GET' && path === '/services') return { dataset_id: null, directory_source: 'mock', services: [] }
+  if (method === 'GET' && path === '/readyz') return { status: 'READY', profile: 'mock', checks: { database: 'UP', ai: 'UP (rules adapter, mock)' } }
+  if (method === 'GET' && path === '/services') return { dataset_id: null, directory_source: 'mock', services: SERVICES }
   if (path === '/slo') return method === 'GET' ? slo : putSlo(body as SloPatch)
   if (method === 'GET' && path === '/scenarios') return { fixtures_dir: 'fixtures/ (mock)', scenarios: scenarios() }
   if (method === 'POST' && path === '/scenarios/replay') return replay(query?.file ?? '')
@@ -178,17 +173,24 @@ async function route(req: Req): Promise<unknown> {
       services: [{ service: ds.service, edge_path: true, indicator: r, reason: null }],
     }
   }
-  if (method === 'GET' && path === '/incidents') return [...incidents.values()].map(({ severity_reason: _r, blast_radius: _b, ...i }): Incident => i)
+  if (method === 'GET' && seg[0] === 'scenarios' && seg[2] === 'attribution') {
+    const ds = byDataset(seg[1])
+    if (!ds || !replayedAt.has(ds.dataset_id)) throw notFound('scenario', seg[1])
+    return ds.scenario === 'A' ? ATTRIBUTION_VIEW_A : ATTRIBUTION_VIEW_B
+  }
+  if (method === 'GET' && seg[0] === 'scenarios' && seg[2] === 'impact') {
+    const ds = byDataset(seg[1])
+    if (!ds || !replayedAt.has(ds.dataset_id)) throw notFound('scenario', seg[1])
+    return ds.scenario === 'A' ? ATTRIBUTION_VIEW_A.impact : ATTRIBUTION_VIEW_B.impact
+  }
+  if (method === 'GET' && path === '/observations') return { items: [] }
+  if (method === 'GET' && path === '/incidents') return [...incidents.values()].map(({ severity_reason: _r, ...i }): Incident => i)
   if (seg[0] === 'incidents' && seg[1]) {
     const inc = incidents.get(seg[1])
     if (!inc) throw notFound('incident', seg[1])
     if (method === 'GET' && seg.length === 2) return inc
-    if (method === 'GET' && seg[2] === 'attribution') {
-      if (inc.id !== ATTRIBUTION_A.incident_id) throw new ApiError(404, { error: 'no_attribution', message: 'no cause has been attributed to this incident yet', detail: { incident_id: inc.id } })
-      return ATTRIBUTION_A
-    }
     if (method === 'PATCH' && seg.length === 2) {
-      const p = body as { severity?: Incident['severity']; status?: Incident['status']; reason?: string }
+      const p = body as { severity?: string; status?: string; reason?: string }
       if (!p.reason?.trim()) throw new ApiError(400, { error: 'reason_required', message: 'a reason is required', detail: { field: 'reason' } })
       event(inc.id, p.severity ? 'severity_changed' : 'incident_escalated', 'ui', req.role, p.reason, undefined, { before: inc.severity, after: p.severity ?? p.status })
       Object.assign(inc, { severity: p.severity ?? inc.severity, status: p.status ?? inc.status, severity_reason: p.severity ? p.reason : inc.severity_reason })

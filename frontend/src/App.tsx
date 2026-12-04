@@ -4,10 +4,11 @@ import { IncidentDetail } from './components/incidents/IncidentDetail'
 import { IncidentList } from './components/incidents/IncidentList'
 import { TopBar } from './components/layout/TopBar'
 import { ScenarioRunner } from './components/runner/ScenarioRunner'
+import { ServicesPage } from './components/services/ServicesPage'
 import { SloConfigPage } from './components/slo/SloConfigPage'
 import { ROLES, type Role } from './types'
 
-const TABS = ['Scenario Runner', 'Incidents', 'SLO config'] as const
+const TABS = ['Scenario Runner', 'Services', 'Incidents', 'SLO config'] as const
 type Tab = (typeof TABS)[number]
 
 function loadRole(): Role {
@@ -40,6 +41,7 @@ export default function App() {
       </nav>
       <main className="mx-auto max-w-7xl p-6">
         {tab === 'Scenario Runner' && <ScenarioRunner />}
+        {tab === 'Services' && <ServicesPage />}
         {tab === 'Incidents' && (
           <div className="grid gap-4 lg:grid-cols-[22rem_1fr]">
             <IncidentList selected={incident} onSelect={setIncident} />
