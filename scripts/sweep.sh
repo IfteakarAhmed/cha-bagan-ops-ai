@@ -142,9 +142,45 @@ scn_A() {
   plan
   eq "plan verdict (held, not auto-executed)" "held_for_approval" "$(q .verdict)"
   eq "incident status after the plan" "AWAITING_APPROVAL" "$(q .status)"
-  info "guards that held the plan" "$(q '[.holds[0].held_by[]] | join(", ")')"
-  local hr; hr="$(q '[.holds[0].held_by[] | select(.=="human_recency")] | length')"
-  info "BRIEF vs DATA: held by human_recency?" "$([ "$hr" -gt 0 ] && echo yes || echo "no: scenario A declares no human principal (context has only the emergency pattern), so its author is not an identified human; human recency is F's scenario")"
+  local held; held="$(q '[.holds[0].held_by[]] | join(",")')"
+  has "held by human_recency (the author is an identified person)" "human_recency" "$held"
+  local pid action target; pid="$(q .plan_id)"; action="$(q '.plan.actions[0].action')"; target="$(q '.plan.actions[0].target')"
+  # Expected author and age come from the fixture's own change record (the attributed commit) and the incident's decision time.
+  local sha principal committed
+  sha="$(jq -r .change_event.commit_sha <<<"$a")"
+  principal="$(jq -r --arg s "$sha" '.config_revisions[] | select(.commit_sha==$s) | .author' "$FIXROOT/$READING/scenario-A.compact.json" 2>/dev/null | head -1)"
+  committed="$(jq -r --arg s "$sha" '.config_revisions[] | select(.commit_sha==$s) | .committed_at' "$FIXROOT/$READING/scenario-A.compact.json" 2>/dev/null | head -1)"
+  call sre_oncall GET "/incidents/$INC"; local opened; opened="$(q .opened_at)"
+  local exp_age; exp_age="$(python3 -c 'import sys;from datetime import datetime as d;f=lambda x:d.fromisoformat(x.replace("Z","+00:00"));print(int((f(sys.argv[1])-f(sys.argv[2])).total_seconds()//60))' "$opened" "$committed")"
+  has "reason names the author (an email, not a bot)" "$principal" "$(qf '.holds[0].reasons | join(" | ")' "$PLAN")"
+  num "age of the change (minutes)" "$exp_age" "$(qf '.gate[0].verdicts[0].evidence.age_minutes' "$PLAN")" 0
+  has "says why the author counts as a person" "named identity" "$(qf '.gate[0].verdicts[0].evidence.identity_basis' "$PLAN")"
+  has "records the reading of the word hotfix (evidence, not proof)" "NOT treated as a declared emergency" "$(qf '.gate[0].verdicts[0].evidence.intent_reading' "$PLAN")"
+  info "message quoted" "$(qf '.gate[0].verdicts[0].evidence.message_quoted' "$PLAN")"
+  info "guards that held the plan" "$held"
+  # No named approval yet: refused with the recent-human-change code, nothing applied.
+  call sre_oncall POST "/incidents/$INC/actions" "{\"plan_id\":\"$pid\",\"action_id\":\"ACT-001\",\"action\":\"$action\",\"target\":\"$target\",\"idempotency_key\":\"sweep-A-noapproval-$INC\"}"
+  eq "execute without approval: HTTP" "409" "$HTTP"
+  eq "execute without approval: error code" "RECENT_HUMAN_CHANGE" "$(q .error)"
+  eq "refusal names the author" "$principal" "$(q .detail.principal)"
+  num "refusal states the age (minutes)" "$exp_age" "$(q .detail.age_minutes)" 0
+  # A person approves: the hold is lifted (a hold, unlike a refusal, can be lifted) and the chain completes.
+  call sre_oncall POST "/incidents/$INC/approvals" "{\"plan_id\":\"$pid\",\"decision\":\"approve\"}"
+  eq "approval accepted (lifts the hold)" "200" "$HTTP"
+  call sre_oncall POST "/incidents/$INC/actions" "{\"plan_id\":\"$pid\",\"action_id\":\"ACT-001\",\"action\":\"$action\",\"target\":\"$target\",\"idempotency_key\":\"sweep-A-$INC\"}"
+  eq "after approval the action is queued" "202" "$HTTP"
+  local i st=""
+  for i in $(seq 1 "$WAIT"); do
+    call sre_oncall GET "/incidents/$INC"; st="$(q .status)"
+    case "$st" in VERIFYING|ESCALATED|RESOLVED|NEEDS_REVIEW) break;; esac
+    sleep 1
+  done
+  eq "worker applied it and the incident reached VERIFYING" "VERIFYING" "$st"
+  [ "$st" != VERIFYING ] && info "hint" "is the worker running? (java -jar app/target/*.jar --spring.profiles.active=worker)"
+  info "verification (labelled by method)" "$(q '.verification | .method + ": " + .status')"
+  call eng_manager POST "/incidents/$INC/closure" '{"recovery":"sweep: rolled back and verified","budget_consumed_percent":0}'
+  eq "a human closes it (VERIFYING -> RESOLVED)" "200" "$HTTP"
+  eq "closed incident status" "RESOLVED" "$(q .status)"
 }
 
 scn_B() {

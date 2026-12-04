@@ -57,6 +57,52 @@ class GuardsTest {
         assertThat(new HumanRecencyGuard().check(c, List.of()).outcome()).isEqualTo(Outcome.PASS);
     }
 
+    private static final SafetyConfig.HumanRecency NAMED = new SafetyConfig.HumanRecency(Duration.ofMinutes(30), "humans",
+            List.of("(^|[._+\\-])(bot|ci|svc)([._+\\-]|@|$)", "service[-_. ]?account", "^system:"),
+            "^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$", List.of("hotfix", "urgent"));
+
+    private static GateContext.Builder named(String author, long minutesAgo, String message) {
+        return GateContext.builder(action(), NOW, Kit.config(NAMED, null, null))
+                .changes(List.of(change(author, NOW.minus(Duration.ofMinutes(minutesAgo)), message)));
+    }
+
+    @Test
+    void anEmailIdentityIsAPersonEvenWhenTheScenarioDeclaresNoPrincipalsAndTheHotfixReadingIsRecorded() {
+        Verdict v = new HumanRecencyGuard().check(named("farhana@kolapata.example", 10, "hotfix: cap the pool").build(), List.of());
+        assertThat(v.outcome()).isEqualTo(Outcome.HOLD);
+        assertThat(v.evidence()).containsEntry("principal", "farhana@kolapata.example").containsEntry("age_minutes", 10L)
+                .containsKey("identity_basis").containsEntry("message_quoted", "hotfix: cap the pool");
+        assertThat(v.evidence().get("identity_basis").toString()).contains("named identity");
+        assertThat(v.evidence().get("intent_reading").toString()).contains("hotfix").contains("NOT treated as a declared emergency");
+        assertThat(v.reason()).contains("farhana@kolapata.example").contains("10 min").contains("A person must approve");
+    }
+
+    @Test
+    void aWordWithoutAHintIsReportedAsNoHintAndBotsAndServiceAccountsStayExcluded() {
+        Verdict plain = new HumanRecencyGuard().check(named("farhana@kolapata.example", 10, "tune the pool").build(), List.of());
+        assertThat(plain.outcome()).isEqualTo(Outcome.HOLD);
+        assertThat(plain.evidence().get("intent_reading").toString()).doesNotContain("hotfix");
+        for (String bot : List.of("ci-bot@kolapata.example", "svc-deploy@kolapata.example", "system:serviceaccount:ops:argocd",
+                "deploy-service-account@kolapata.example", "mesh.ci@kolapata.example")) {
+            assertThat(new HumanRecencyGuard().check(named(bot, 1, "hotfix: urgent").build(), List.of()).outcome())
+                    .as(bot).isEqualTo(Outcome.PASS);
+        }
+        // not an identity: a bare handle that is neither declared nor email-shaped is not assumed to be a person
+        assertThat(new HumanRecencyGuard().check(named("pat", 1, "x").build(), List.of()).outcome()).isEqualTo(Outcome.PASS);
+        // an older change is never held
+        assertThat(new HumanRecencyGuard().check(named("farhana@kolapata.example", 30, "x").build(), List.of()).outcome()).isEqualTo(Outcome.PASS);
+    }
+
+    @Test
+    void aDeclaredPrincipalStillWinsAndTheBotPatternStillBeatsTheEmailShape() {
+        var declared = named("pat", 5, "x").humans(Set.of("pat")).build();
+        Verdict v = new HumanRecencyGuard().check(declared, List.of());
+        assertThat(v.outcome()).isEqualTo(Outcome.HOLD);
+        assertThat(v.evidence().get("identity_basis").toString()).contains("declared");
+        var declaredBot = named("ci-bot@kolapata.example", 5, "x").humans(Set.of("ci-bot@kolapata.example")).build();
+        assertThat(new HumanRecencyGuard().check(declaredBot, List.of()).outcome()).isEqualTo(Outcome.PASS);
+    }
+
     @Test
     void humanRecencyIgnoresActionsThatChangeNothingOnTheTarget() {
         var noChange = new ProposedAction("A", Kit.rung("retry", Idempotency.IDEMPOTENT, true, false, "cluster", Level.L3), "t", "r", "b", Level.L3, false);

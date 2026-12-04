@@ -309,8 +309,10 @@ action `roll_back` on `DestinationRule/ledger-service`:
     "roll_back needs L2; this incident is at L1.",
     "Held for approval by sre_oncall or platform_engineer: human_recency, emergency, blast_radius, autonomy_level." ] } ]
 ```
-The person is a principal declared in `context.human_principals` (plus the optional `safety.human_recency.bot_patterns`
-list, which names accounts to treat as bots). The age is Clock now minus the change time.
+The person is, in this order: not a bot (`safety.human_recency.bot_patterns` always wins), a principal declared in
+`context.human_principals`, or a named identity (`identity_pattern`, an email-shaped author). The hold's evidence carries
+`identity_basis` (which rule applied), `message_quoted` and `intent_reading` (a word such as "hotfix" is a hint, not a
+declared emergency; the reading is stated). The age is Clock now minus the change time. A named approval lifts the hold.
 
 Real example, scenario G (same call) → `200`, status `ESCALATED`, `verdict: refused_and_escalated`. The refusing verdict:
 ```json

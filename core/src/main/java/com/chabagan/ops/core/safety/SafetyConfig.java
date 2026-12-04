@@ -16,8 +16,23 @@ public record SafetyConfig(
         BlastRadiusLimit blastRadius,
         Agent agent) {
 
-    /** {@code principalsContextKey}: where the scenario lists its human principals. Bots never count as human. */
-    public record HumanRecency(Duration limit, String principalsContextKey, List<String> botPatterns) {
+    /**
+     * {@code principalsContextKey}: where the scenario lists its human principals. {@code identityPattern} (may be
+     * null): an author of that shape also counts as a person. {@code botPatterns} always win: a bot, service account
+     * or controller is never a person. {@code intentHints}: message words that hint at urgency (evidence, not proof).
+     */
+    public record HumanRecency(Duration limit, String principalsContextKey, List<String> botPatterns,
+            String identityPattern, List<String> intentHints) {
+
+        public HumanRecency {
+            botPatterns = botPatterns == null ? List.of() : List.copyOf(botPatterns);
+            intentHints = intentHints == null ? List.of() : List.copyOf(intentHints);
+        }
+
+        /** Declared principals only, no identity pattern and no hints. */
+        public HumanRecency(Duration limit, String principalsContextKey, List<String> botPatterns) {
+            this(limit, principalsContextKey, botPatterns, null, List.of());
+        }
     }
 
     /** The pattern normally comes from the scenario ({@code declared_emergency_pattern}); this is the fallback. */
