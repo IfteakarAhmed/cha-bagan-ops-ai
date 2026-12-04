@@ -46,10 +46,13 @@ public class GateService {
     private final RoleGuard roles;
     private final Clock clock;
     private final ObjectMapper mapper;
+    private final com.chabagan.ops.core.safety.AutonomyOverrides overrides;
 
     GateService(CauseReader causes, FlapPredictor flap, GuardRegistry guards, SafetyConfigService safety,
             LadderConfigService ladder, SloConfigService slo, IncidentRepository incidents, EventLog events,
-            RoleGuard roles, Clock clock, ObjectMapper mapper) {
+            RoleGuard roles, Clock clock, ObjectMapper mapper,
+            com.chabagan.ops.core.safety.AutonomyOverrides overrides) {
+        this.overrides = overrides;
         this.causes = causes;
         this.flap = flap;
         this.guards = guards;
@@ -68,8 +71,8 @@ public class GateService {
     }
 
     public LadderPolicy policy() {
-        Map<String, com.chabagan.ops.core.safety.Level> overrides = safety.current().agent().perAction();
-        return new LadderPolicy(ladder.current(), overrides);
+        Map<String, com.chabagan.ops.core.safety.Level> perAction = safety.current().agent().perAction();
+        return new LadderPolicy(ladder.current(), perAction);
     }
 
     public Optional<Basis> basis(String incidentId, DatasetInfo d) {
@@ -114,7 +117,10 @@ public class GateService {
 
     GateContext context(String incidentId, DatasetInfo d, Basis basis, ProposedAction action, String key, String approvedBy,
             int identicalPlans, long beforeEventId) {
-        SafetyConfig cfg = safety.current();
+        SafetyConfig base = safety.current();
+        // A person's kill switch and per-incident level (recorded events) sit on top of the file.
+        SafetyConfig cfg = new SafetyConfig(base.chain(), base.humanRecency(), base.emergency(), base.gitops(),
+                base.blastRadius(), overrides.apply(base.agent(), incidentId));
         var ctx = d.context();
         Set<String> humans = new LinkedHashSet<>();
         if (ctx.facts().get(cfg.humanRecency().principalsContextKey()) instanceof List<?> l) {

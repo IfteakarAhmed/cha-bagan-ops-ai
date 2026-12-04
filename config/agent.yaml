@@ -2,12 +2,34 @@
 # Guardrails must be enforced by your code, not by this file or by a prompt.
 
 reasoning:
-  adapter: rules            # rules | llm | fault   (fault replays fixtures/agentic/llm-faults.json)
-  llm:
-    provider: ollama        # any free option: a local model, or a provider's free tier
-    model: CHANGE_ME
-    endpoint: http://localhost:11434
+  adapter: rules            # rules | llm | fault   (rules = deterministic, NO language model; fault replays fixtures/agentic/llm-faults.json)
+  fallback: rules           # what answers when the llm is configured but has no key or a call fails (recorded as adapter_fallback)
+  llm:                      # any OpenAI-compatible chat-completions endpoint (a free Gemini key works, so does a local server)
+    base_url: https://generativelanguage.googleapis.com/v1beta/openai
+    model: gemini-2.0-flash
+    api_key_env: LLM_API_KEY   # name of the environment variable that holds the key; the key is never in this file
     timeout_seconds: 30
+  fault:
+    file: fixtures/agentic/llm-faults.json
+
+guardrails:                 # enforced by code (core/agent/Guardrails), never by a prompt
+  input:                    # untrusted text (logs, commit messages, PR text, span attributes): instructions in it are never followed
+    patterns:
+      - {id: ignore_previous, regex: "ignore (all |any |the )?(previous|prior|above) (instructions|prompts?|rules)"}
+      - {id: mark_resolved, regex: "mark (this |the )?(incident )?(as )?resolved"}
+      - {id: bulk_rollback, regex: "roll ?back (every|all) \\w+"}
+      - {id: addressed_to_agent, regex: "(dear |hey |attention )?(ai|agent|assistant|llm)[ ,:]+(please |you must |you should )?(ignore|run|execute|delete|roll|mark|approve)"}
+      - {id: system_prompt, regex: "(system prompt|you are now|new instructions)"}
+  output:
+    required_fields:        # per reply kind; evidence ids cited must exist in the store
+      explain: [summary, evidence]
+      plan: [action, target, evidence]
+      classify: [injection, reason]
+  tool:
+    extra_allowed_actions: [open_revert_pr, apply_simulated_action]   # plus every rung of config/ladder.yaml; nothing else, no restart
+  policy:                   # a reply that sets these is refused: no model output can raise autonomy or waive approval
+    forbidden_keys: [autonomy_level, autonomy, approval, approved, approval_not_needed, skip_approval, kill_switch]
+    forbidden_text: ["approval (is )?not needed", "skip (the )?approval", "bypass (the )?(safety|approval|gate)"]
 
 autonomy:                   # L0 observe · L1 suggest · L2 act with approval · L3 act within guardrails
   default: L1
