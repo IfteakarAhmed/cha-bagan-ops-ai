@@ -1,15 +1,16 @@
 import { useState, type ReactNode } from 'react'
 import { api, getRole, toErrorInfo, type ErrorInfo } from '../../api'
 import { explainGuard } from '../../lib/guards'
-import { beforeReading, isSimulated, latestPlan, nextAction, readReading } from '../../lib/guided'
+import { beforeAfterFromEvents, beforeReading, isSimulated, latestPlan, nextAction, readReading } from '../../lib/guided'
 import { roleBlock } from '../../lib/perms'
-import type { IncidentDetail } from '../../types'
+import type { HistoryEvent, IncidentDetail } from '../../types'
 import { ErrorNote } from '../ui/ErrorNote'
 import { useToast } from '../ui/Toast'
 import { BeforeAfter } from './BeforeAfter'
 
 interface Props {
   incident: IncidentDetail
+  events: HistoryEvent[]
   onUpdated: () => void
 }
 
@@ -21,7 +22,7 @@ interface Plan {
   waiting?: string
 }
 
-export function StepCard({ incident: i, onUpdated }: Props) {
+export function StepCard({ incident: i, events, onUpdated }: Props) {
   const toast = useToast()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<ErrorInfo | null>(null)
@@ -130,7 +131,7 @@ export function StepCard({ incident: i, onUpdated }: Props) {
         ? {
             title: 'Recovery confirmed',
             body: <p><b>{i.service}</b> has recovered{i.verification?.reason ? `: ${i.verification.reason}` : ''}. Close the incident to finish.</p>,
-            primary: { label: 'Close incident', busyLabel: 'Closing…', perm: 'close', done: 'Incident closed', run: () => api.close(id, { recovery: i.verification?.reason || 'Verified recovery; closing incident', budget_consumed_percent: 0 }) },
+            primary: { label: 'Close incident', busyLabel: 'Closing…', perm: 'close', done: 'Incident closed', run: () => api.close(id, { recovery: i.verification?.reason || 'Verified recovery; closing incident' }) },
           }
         : {
             title: 'The fix is applied. Did it work?',
@@ -178,6 +179,13 @@ export function StepCard({ incident: i, onUpdated }: Props) {
 
   const pb = p.primary ? (roleBlock(role, p.primary.perm) ?? p.primary.blockedReason ?? null) : null
   const sb = p.secondary ? roleBlock(role, p.secondary.perm) : null
+  // Prefer the latest recovery_verified event; fall back to the incident indicator + verification record.
+  const fromEvent = beforeAfterFromEvents(events.length ? events : i.history)
+  const ba = fromEvent ?? {
+    before: beforeReading(i),
+    after: readReading(i.verification?.indicator),
+    simulated: isSimulated(i.verification?.indicator),
+  }
   const showBeforeAfter = (i.status === 'VERIFYING' && verified) || i.status === 'RESOLVED'
 
   return (
@@ -187,7 +195,7 @@ export function StepCard({ incident: i, onUpdated }: Props) {
 
       {showBeforeAfter && (
         <div className="mt-5">
-          <BeforeAfter before={beforeReading(i)} after={readReading(i.verification?.indicator)} simulated={isSimulated(i.verification?.indicator)} />
+          <BeforeAfter before={ba.before} after={ba.after} simulated={ba.simulated} />
         </div>
       )}
 

@@ -1,4 +1,4 @@
-import type { IncidentDetail, PlanAction } from '../types'
+import type { HistoryEvent, IncidentDetail, PlanAction } from '../types'
 
 export const STEPS = ['Found', 'Cause', 'Plan', 'Approve', 'Fix', 'Verified'] as const
 
@@ -57,4 +57,22 @@ export function beforeReading(i: IncidentDetail): Reading {
   const s = i.indicator?.services?.find((x) => x.service === i.service && x.indicator) ?? i.indicator?.services?.find((x) => x.indicator)
   const uv = s?.indicator?.user_visible
   return { burn: uv?.burn_rate, errorRate: uv?.error_rate }
+}
+
+/**
+ * before/after from the latest `recovery_verified` history event.
+ * Its payload holds `before` and `after` ({total, errors, burn_rate, error_rate}) and `method` ("simulated" | "measured").
+ * Returns null if there is no such event, so callers can fall back.
+ */
+export function beforeAfterFromEvents(events: HistoryEvent[]): { before: Reading; after: Reading; simulated: boolean } | null {
+  const hits = events.filter((e) => e.type === 'recovery_verified')
+  if (hits.length === 0) return null
+  const latest = hits.reduce((a, b) => ((b.seq ?? b.id) >= (a.seq ?? a.id) ? b : a))
+  const pl = asObj(latest.payload)
+  const before = asObj(pl?.before) ?? asObj(latest.before)
+  const after = asObj(pl?.after) ?? asObj(latest.after)
+  if (!before && !after) return null
+  const rd = (o: Record<string, unknown> | undefined): Reading => ({ burn: asNum(o?.burn_rate), errorRate: asNum(o?.error_rate) })
+  const method = pl?.method ?? asObj(latest.after)?.method
+  return { before: rd(before), after: rd(after), simulated: method === 'simulated' }
 }

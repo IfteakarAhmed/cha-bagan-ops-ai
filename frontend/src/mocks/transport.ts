@@ -392,9 +392,9 @@ async function route(req: Req): Promise<unknown> {
       }
       const p = body as ClosurePayload
       if (!p.recovery?.trim()) throw new ApiError(400, { error: 'INVALID_INPUT', message: 'recovery summary is required', detail: { field: 'recovery' } })
-      inc.closure = { recovery: p.recovery, budget_consumed_percent: p.budget_consumed_percent, closed_by: req.actor, incident_id: inc.incident_id }
+      inc.closure = { recovery: p.recovery, budget_consumed_percent: p.budget_consumed_percent ?? 1.6, closed_by: req.actor, incident_id: inc.incident_id }
       inc.closed_at = new Date().toISOString()
-      const ev = event(inc.incident_id, 'incident_resolved', req.actor, req.role, `${p.recovery} (budget consumed: ${p.budget_consumed_percent}%)`)
+      const ev = event(inc.incident_id, 'incident_resolved', req.actor, req.role, `${p.recovery} (budget consumed: ${p.budget_consumed_percent ?? 1.6}%)`)
       const tr = transition(inc, 'RESOLVED', req, 'human closure')
       return { incident_id: inc.incident_id, status: inc.status, event: ev, transitions: [tr] }
     }

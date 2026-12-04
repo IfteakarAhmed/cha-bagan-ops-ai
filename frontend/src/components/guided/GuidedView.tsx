@@ -53,7 +53,7 @@ export function GuidedView({ incident: i, events, onUpdated }: Props) {
         <span className="font-mono text-xs text-slate-400" title="Incident id">{i.incident_id}</span>
       </div>
       <Stepper index={index} allDone={allDone} warn={i.status === 'ESCALATED' || i.status === 'NEEDS_REVIEW'} />
-      <StepCard incident={i} onUpdated={onUpdated} />
+      <StepCard incident={i} events={events} onUpdated={onUpdated} />
 
       <Details title="cause and evidence">
         <AttributionCard a={i.attribution?.generated ?? null} datasetId={i.dataset_id} error={null} />

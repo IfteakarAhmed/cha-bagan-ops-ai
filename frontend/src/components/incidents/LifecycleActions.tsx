@@ -60,7 +60,7 @@ export function LifecycleActions({ incident, onUpdated }: Props) {
   const toast = useToast()
   const [busy, setBusy] = useState(false)
   const [reason, setReason] = useState('')
-  const [budgetPct, setBudgetPct] = useState('1.6')
+  const [budgetPct, setBudgetPct] = useState('')
   const [sevDraft, setSevDraft] = useState<string | null>(null)
   const [sevReason, setSevReason] = useState('')
   const [error, setError] = useState<ErrorInfo | null>(null)
@@ -165,8 +165,8 @@ export function LifecycleActions({ incident, onUpdated }: Props) {
               />
               {show.close && (
                 <label className="flex items-center gap-1.5 text-xs text-slate-400" title="Budget % (budget_consumed_percent): share of the error budget this incident used up">
-                  Error budget used by this incident (%)
-                  <input type="text" inputMode="decimal" value={budgetPct} onChange={(e) => setBudgetPct(e.target.value)} className={`${INPUT} w-16`} />
+                  Error budget used by this incident (%, optional)
+                  <input type="text" inputMode="decimal" value={budgetPct} onChange={(e) => setBudgetPct(e.target.value)} placeholder="auto" className={`${INPUT} w-16`} />
                 </label>
               )}
             </div>
@@ -187,7 +187,7 @@ export function LifecycleActions({ incident, onUpdated }: Props) {
                 ),
               )}
               {btn('verify', 'Verify recovery', 'good', () => void run('Verification', () => api.verify(id, { recovered: true, reason: noteOr('Indicator recovered within objective') })))}
-              {btn('close', 'Close incident', 'good', () => void run('Closure', () => api.close(id, { recovery: noteOr('Verified recovery; closing incident'), budget_consumed_percent: Number(budgetPct) || 0 })))}
+              {btn('close', 'Close incident', 'good', () => void run('Closure', () => api.close(id, { recovery: noteOr('Verified recovery; closing incident'), ...(budgetPct.trim() !== '' && Number.isFinite(Number(budgetPct)) ? { budget_consumed_percent: Number(budgetPct) } : {}) })))}
               {btn('escalate', 'Escalate to a human', 'warn', () => void run('Escalation', () => api.escalate(id, { reason: noteOr('Escalated for human handling') })))}
               {btn('resume', 'Resume planning', 'info', () => void run('Resume', () => api.resume(id, { reason: noteOr('Human resumed remediation planning') })))}
               {btn('reopen', 'Reopen', 'warn', () => void run('Reopen', () => api.reopen(id, { reason: noteOr('Reopened after recurrence') })))}

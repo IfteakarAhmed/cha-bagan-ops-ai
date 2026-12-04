@@ -612,7 +612,8 @@ export interface VerificationPayload {
 }
 export interface ClosurePayload {
   recovery: string
-  budget_consumed_percent: number
+  /** Omit to let the backend compute it. */
+  budget_consumed_percent?: number
 }
 export interface ReasonPayload {
   reason: string
