@@ -1,4 +1,4 @@
-# API contract: incidents, lifecycle, history, plans and safety gate (slices A6–A7)
+# API contract: incidents, lifecycle, history, plans, safety gate and execution (slices A6–A8)
 
 For the frontend (Jawad). Everything below was produced by the running API; the examples are real responses (long
 strings shortened with `…`). Machine-readable copy: `GET /v3/api-docs` (OpenAPI 3, springdoc). Base URL in dev:
@@ -53,9 +53,10 @@ DETECTED ─► ATTRIBUTING ─► ATTRIBUTED ─► PLANNING ─► AWAITING_AP
 | ATTRIBUTED | PLANNING | first plan (`POST …/plans`) |
 | ATTRIBUTED | NEEDS_REVIEW | `PATCH …` with `status: NEEDS_REVIEW` (**addition**, §5) |
 | PLANNING | AWAITING_APPROVAL | a plan with an action that `requires_approval` |
-| PLANNING | EXECUTING | first action of a plan with nothing awaiting approval |
+| PLANNING | EXECUTING | first action of a plan with nothing awaiting approval is **queued** (`POST …/actions`) |
 | AWAITING_APPROVAL | EXECUTING / NEEDS_REVIEW | all needed approvals / a rejection |
-| EXECUTING | VERIFYING | the last action of the plan has run |
+| EXECUTING | VERIFYING | the **worker** has run the last action of the plan (not the request) |
+| EXECUTING | ESCALATED | an action failed for good (§4.5), or a person escalated |
 | VERIFYING | RESOLVED | closure, **only** with a passed verification on record |
 | VERIFYING | PLANNING | verification with `recovered: false` |
 | PLANNING, EXECUTING, VERIFYING | ESCALATED | `POST …/escalation` |
@@ -77,6 +78,7 @@ Roles are permission names from §2. "—" = no role needed.
 | GET | `/incidents` | — | Filters `severity`, `status`, `service` (exact match, combinable). Newest first. |
 | GET | `/incidents/{id}` | — | Row + `blast_radius`, `verification`, `closure`, `attribution`, `plans`, `indicator`, `history`. Reads from stored events; `indicator.available` is `false` (with a reason) if the dataset is gone. |
 | GET | `/incidents/{id}/timeline` | — | The incident's events, oldest first. |
+| GET | `/incidents/{id}/actions`, `/incidents/{id}/actions/{action_id}` | — | Where each requested action stands: `status`, `attempts`, `outcome` with before/after, `undo` (§4.5). Unknown action → 404. |
 | GET | `/history/{entity_id}` | — | Same shape for an incident id, a `plan_id` or an `action_id`. Unknown id → 404 (never mapped to another). |
 
 `GET /incidents` (one item):
@@ -139,7 +141,8 @@ Success responses share `{ incident_id, status, event: {id, type, actor, role, a
 | PATCH | `/incidents/{id}` | patch_severity (for `severity`), review_attribution (for `status`) | `severity` (`SEV-1`/`SEV-2`/`SEV-3`) and/or `status` (only `NEEDS_REVIEW`), `reason`, `actor`. Both together are atomic. | `{incident_id, recorded, replayed, event, before, severity, severity_reason, severity_set_by, status}` | 400, 403, 404, 409 |
 | POST | `/incidents/{id}/plans` | plan | All optional: `plan_id`, `summary`, `actions[]`: `{action_id, action, target, requires_approval?, ladder_level?, reason?}`. Omit `actions` and the plan is built from the recovery ladder (`ACT-001`, `PLAN-nnn`). A supplied action must be a ladder rung (else 422 with `detail.ladder`). An empty `actions` list is 400. | `{…, plan_id, verdict, approval_required_for[], approver_roles[], plan, ladder, gate, holds[], refusals[]}` (§4.4) | 400, 403, 404, 409, 422 |
 | POST | `/incidents/{id}/approvals` | approve | `plan_id`, `decision` (`approve`/`reject`), `action_id?` (omit to decide the whole plan), `reason` (required for reject) | `{…, plan_id, action_id, decision}` | 400, 403, 404, 409 |
-| POST | `/incidents/{id}/actions` | execute | `plan_id`, `action_id`, `action`, `target`, `idempotency_key` | `{…, plan_id, action_id, replayed, outcome}` | 400, 403, 404, 409, 422 |
+| POST | `/incidents/{id}/actions` | execute | `plan_id`, `action_id`, `action`, `target`, `idempotency_key` | **202** `{…, plan_id, action_id, replayed: false, action_status: "QUEUED", outcome: {result: "queued"}}`; **200** for a replay (§4.5) | 400, 403, 404, 409, 422, 503 |
+| POST | `/incidents/{id}/actions/{action_id}/undo` | execute | `idempotency_key`, `reason` | **202** `{…, action_id, replayed: false, action_status: "UNDO_QUEUED"}`; 200 for a replay | 400, 403, 404, 409, 503 |
 | POST | `/incidents/{id}/verification` | verify | `recovered` (bool), `reason` (required if false), `indicator?` (object) | `{…, recovered}` | 400, 403, 404, 409 |
 | POST | `/incidents/{id}/closure` | close | `recovery`, `budget_consumed_percent` (number ≥ 0) | `{…, recovery, budget_consumed_percent}` | 400, 403, 404, 409 |
 | POST | `/incidents/{id}/escalation` | escalate | `reason` | `{…}` | 400, 403, 404, 409 |
@@ -147,12 +150,11 @@ Success responses share `{ incident_id, status, event: {id, type, actor, role, a
 | POST | `/incidents/{id}/reopen` | reopen | `reason` | `{…}` | 400, 403, 404, 409 |
 | POST | `/admin/reset` | reset | none | `{reset, removed:{…}, next_incident_id, note}` | 403 |
 
-**Scope of plans, approvals, actions.** Plans come from the recovery ladder and pass the safety chain (§4.4). Approvals, actions
-and the rest record the decision, check role, idempotency, approval and state, and move the status. There is still no cluster
-side effect: `outcome.side_effect` says `none in this build` (R5). Approving a plan with
+**Scope of plans, approvals, actions.** Plans come from the recovery ladder and pass the safety chain (§4.4). Approvals and the rest
+record the decision, check role, idempotency, approval and state, and move the status. **Actions are queued, not executed, by the
+request** (§4.5): `POST …/actions` returns at once, and a worker applies the action through the Remediation port. Approving a plan with
 two actions that need approval stays in AWAITING_APPROVAL until each is approved (or the whole plan is, with no `action_id`).
-The last action of a plan moves the incident EXECUTING → VERIFYING by itself. The gate runs again when an action is executed,
-with fresh evidence (§4.4).
+The gate runs again when an action is requested and once more in the worker just before it applies (§4.4, §4.5).
 
 #### Real examples (one incident, scenario A, from detection to closure and reopen)
 
@@ -179,16 +181,24 @@ with fresh evidence (§4.4).
   "transitions": [ { "from": "AWAITING_APPROVAL", "to": "EXECUTING" } ], "plan_id": "PLAN-001", "action_id": null, "decision": "approve" }
 ```
 
-`POST /incidents/INC-0001/actions` → `200`, then the **same body again** → `200` with `replayed: true` (the side effect and the `action_executed` event exist once; the replay is its own `action_replayed` event)
+`POST /incidents/INC-0001/actions` → **`202`** (accepted and stored; nothing has been applied yet). The incident is already EXECUTING:
 ```json
-{ "incident_id": "INC-0001", "status": "VERIFYING", "event": { "id": 3967, "type": "action_executed", "…": "…" },
-  "transitions": [ { "from": "EXECUTING", "to": "VERIFYING" } ], "plan_id": "PLAN-001", "action_id": "ACT-001", "replayed": false,
-  "outcome": { "result": "recorded", "side_effect": "none in this build: the Remediation adapter (R5) applies cluster changes" } }
-
-{ "incident_id": "INC-0001", "plan_id": "PLAN-001", "action_id": "ACT-001", "replayed": true,
-  "outcome": { "result": "recorded", "side_effect": "none in this build: …" },
-  "original_event": { "id": 3967, "type": "action_executed", "…": "…" }, "replay_event": { "id": 3969, "type": "action_replayed", "…": "…" },
-  "status": "VERIFYING" }
+{ "incident_id": "INC-0001", "status": "EXECUTING", "event": { "id": 3967, "type": "action_requested", "…": "…" },
+  "transitions": [ { "from": "AWAITING_APPROVAL", "to": "EXECUTING" } ], "plan_id": "PLAN-001", "action_id": "ACT-001", "replayed": false,
+  "action_status": "QUEUED", "outcome": { "result": "queued", "note": "accepted and stored; the worker applies it once. Poll GET /incidents/INC-0001/actions/ACT-001" } }
+```
+(From PLANNING the same call moves PLANNING → EXECUTING; from EXECUTING it moves nothing.) The worker then writes `action_executed`
+and, when it was the last action of the plan, moves EXECUTING → VERIFYING. The **same body again** → `200` with `replayed: true`
+and the outcome as it stands now (queued, or the final one). The side effect and the `action_executed` event exist once; the replay is
+its own `action_replayed` event:
+```json
+{ "incident_id": "INC-0001", "plan_id": "PLAN-001", "action_id": "ACT-001", "replayed": true, "action_status": "EXECUTED",
+  "outcome": { "result": "applied", "adapter": "simulated", "simulated": true, "already_applied": false, "version_before": 0, "version_after": 1,
+               "before": { "trafficPolicy.connectionPool.tcp.maxConnections": "20", "…": "…" },
+               "after":  { "trafficPolicy.connectionPool.tcp.maxConnections": "200", "…": "…" },
+               "changes": [ { "field": "trafficPolicy.connectionPool.tcp.maxConnections", "before": "20", "after": "200" } ] },
+  "original_event": { "id": 3967, "type": "action_requested", "…": "…" }, "final_event": { "id": 3970, "type": "action_executed", "…": "…" },
+  "replay_event": { "id": 3971, "type": "action_replayed", "…": "…" }, "status": "VERIFYING" }
 ```
 
 `POST /incidents/INC-0001/closure` with no verification on record → `409` (the refusal is recorded as `action_refused`)
@@ -336,6 +346,62 @@ waits for the window (`next_open` and the local time are in the evidence).
 
 Refusals are history: `action_refused` `{action_id, guard, reason, evidence, kind}` appears in `GET /incidents/{id}/history`.
 
+### 4.5 Execution: outbox, worker, idempotency, undo (slice A8, R5)
+
+**Never inline.** `POST …/actions` validates (fields → identifiers → idempotency → role → fail-closed check → gate and approval →
+state) and then, in **one database transaction**, writes the `action_requested` event, the status move to EXECUTING (if needed),
+one `outbox` row and one `idempotency_keys` row. It returns `202`. The worker is the only thing that executes. `ops.remediation.adapter`
+picks the Remediation adapter (`simulated`: a Postgres-backed cluster; the Git PR adapter arrives with P15).
+
+**Action status** (`GET /incidents/{id}/actions[/{action_id}]`, and `status` on `plans[].actions[]`; `NOT_REQUESTED` until asked):
+
+| `status` | Meaning | History |
+|---|---|---|
+| `QUEUED` | accepted, waiting for a worker (also while the worker is stopped) | `action_requested` |
+| `EXECUTING` | a worker holds it (lease) and is applying it | – |
+| `EXECUTED` | applied; `outcome` has `before`, `after` and `changes[]` | `action_executed` |
+| `FAILED` | not applied; `outcome` has `kind`, `reason`, `evidence` | `action_failed` (+ `incident_escalated`) |
+| `UNDONE` | executed, then taken back; `undo.status` says how the undo went | `action_undone` |
+
+**Worker** (same jar, `--spring.profiles.active=worker`, polls `ops.worker.poll-ms`). It claims a row with `SELECT … FOR UPDATE SKIP LOCKED`
+and a lease (`ops.worker.lease-seconds`), runs the safety chain once more with fresh evidence, applies through the Remediation port,
+and in one transaction writes `action_executed` (actor = who requested it, `approved_by`, the `gate` verdicts, `evidence`: the plan's reason and
+ladder level and the attribution's evidence ids, `outcome` with before/after, `executed_by` = worker id), moves EXECUTING → VERIFYING if it was the
+last action of the plan, and marks the row done. Rules it enforces: the incident must still be EXECUTING (else `action_failed`
+`incident_not_executing`, nothing applied); a refusal or a missing approval at that moment is `action_failed` with the guard as `kind`; the
+precondition is checked against the value the cluster holds *now*, so a value changed after planning (by anyone, a human included) is never
+overwritten (`precondition_failed`, with `evidence.expected` / `actual`).
+
+* **Kill and retry.** A worker that dies leaves the row CLAIMED; when the lease runs out the next worker claims it again. Applying is
+  idempotent on the row's key (the cluster has the key's changes already, so it returns them and changes nothing: `outcome.already_applied: true`),
+  so the effect exists once and the audit record is written once.
+* **Failure.** Transient failures (cluster unreachable) are retried with a back-off up to `ops.worker.max-attempts`. A permanent failure is not retried: the
+  action is `FAILED`, `action_failed` carries the reason and evidence, and an execution in EXECUTING moves to **ESCALATED** (a person decides; no loop).
+* **Worker stopped.** The API stays up, `GET /incidents` stays readable, and new actions answer `202 QUEUED`; the work resumes when a worker returns.
+* **Per hour.** `budgets.max_actions_per_hour` counts *requests*, so a burst of queued requests cannot pass before the first one runs.
+
+**Idempotency.** One key = one request. Same key and same request: `200`, `replayed: true`, the outcome as it stands, a recorded `action_replayed`, no
+second effect. Same key for a different request (another plan, action, action name or target): `422 INVALID_INPUT`, `detail.kind =
+idempotency_key_conflict`, `detail.used_for` names what the key stood for. The same action under a second key while the first is not failed:
+`409 INVALID_TRANSITION`, `detail.kind = action_already_requested` (a second key would apply it twice). The key's scope is the incident.
+
+**Undo** (`POST …/actions/{action_id}/undo`, permission `execute`, body `idempotency_key` and `reason`). Queued the same way. The worker applies the
+inverse of the recorded `before`/`after`: each field expects what the action left and goes back to what it replaced; if a field was changed since,
+the undo fails (`action_failed`, `kind: precondition_failed`, `undo.status: FAILED`) and nothing is overwritten. It appends to the history, never rewrites
+it, and does not move the incident's status. Allowed while the incident is EXECUTING, VERIFYING or ESCALATED and the action is executed; else `409
+INVALID_TRANSITION` (`detail.kind`: `action_not_executed`, `undo_not_allowed`, `action_already_undone`).
+
+**Fail closed.** Executing needs a store that answers *and* accepts writes (the audit trail is in it). If not: `POST …/actions` and `…/undo` answer
+`503 SOURCE_UNAVAILABLE` with `detail.mode = "read_only_analysis"`, `detail.execution = "refused"` and nothing is queued; the worker claims nothing and
+applies nothing (queued rows wait); `GET /readyz` is `503` with `detail.execution: refused`; every `GET` carries the header `X-Ops-Mode:
+read-only-analysis` (labelled read-only analysis). `GET /readyz` when healthy: `{status: READY, checks: {database: UP, event_store: WRITABLE}, execution: allowed}`.
+A database that cannot be reached at all gives `503` on every endpoint except `/healthz`.
+
+**Simulated cluster.** Per scenario (dataset) and object, seeded the first time it is touched from the dataset's configuration revisions (the latest
+`current_value` of each field). A rung whose ladder rule needs a recorded previous value (`has_previous_value: true`) restores each field of the cause to its
+`previous_value`, expecting its `current_value`. Every other rung writes a marker field `ops.action.<action_id>` on its target and is labelled
+`simulated`, so it can still be executed and undone. All changes are append-only rows (`sim_changes`) with before and after.
+
 ## 5. Additions beyond the statement
 
 The statement fixes the states, the history event list (§9), the roles in prose (§2) and the 12 error situations. These are the
@@ -356,20 +422,22 @@ places this build goes past it, with the reason, so they are easy to defend:
 | Optional plan body, ladder plan when `actions` is omitted | The statement says a plan is proposed from the ladder; the caller needs to give nothing. A supplied action must be a ladder rung. |
 | Events `action_refused` and `approval_requested` carry the guard verdicts | §9 asks refusals to name the guard and the evidence. |
 | `budget_consumed_percent` on closure | §9 requires the closure to state the budget consumed; the caller supplies it (R5 will fill it from the indicator). |
+| Events `action_requested`, `action_undo_requested`, `action_failed`, `action_undone` | R5: an accepted request must be in the history before anything runs, and a failed or taken-back action needs its own record with the reason. The statement lists only `action_executed`, `action_replayed`, `action_refused`. |
+| `POST …/actions` answers `202` (queued) and `POST …/actions/{id}/undo`, `GET …/actions` exist | §14A: remediation is not performed inline in a request handler; the statement has no undo route and says exact codes are not scored. |
 | Error code names | The statement writes `<CODE>`; the names in §6 are this build's catalogue. |
 
 ## 6. Error codes
 
 | `error` | HTTP | When | `detail` (useful keys) |
 |---|---|---|---|
-| `INVALID_INPUT` | 400 (422 when well formed but contradicts the stored record, e.g. plan id reused, action differs from its plan, idempotency key reused for another action) | missing or wrong-typed field, bad JSON, bad parameter | `field`, `expected`, `kind` |
+| `INVALID_INPUT` | 400 (422 when well formed but contradicts the stored record, e.g. plan id reused, action differs from its plan, idempotency key reused for another request: `detail.kind = idempotency_key_conflict`) | missing or wrong-typed field, bad JSON, bad parameter | `field`, `expected`, `kind` |
 | `UNKNOWN_REFERENCE` | 404 | unknown incident, plan, action, service, object, revision, scenario, path | `kind`, the id that was not found. Never replaced by a similar id. |
 | `FORBIDDEN_ROLE` | 403 | missing/unknown `X-Role`, or the role lacks the permission | `permission`, `roles_with_permission[]`, `presented_role`, `role_known` |
 | `APPROVAL_MISSING` | 409 | executing an action whose approval has not been granted | `approver_roles[]`, `plan_id`, `action_id`, `current_status` |
-| `INVALID_TRANSITION` | 409 | the command is not valid from the current status, or a safety guard refuses the action at execution (`detail.kind = "self_heal_conflict"` or the guard id, with the controller and evidence) | `current_status`, `attempted`, `allowed_now[]`, `prior_state_retained`, `kind?` |
+| `INVALID_TRANSITION` | 409 | the command is not valid from the current status, an action is already requested (`action_already_requested`) or an undo is not possible (`action_not_executed`, `undo_not_allowed`, `action_already_undone`), or a safety guard refuses the action at execution (`detail.kind = "self_heal_conflict"` or the guard id, with the controller and evidence) | `current_status`, `attempted`, `allowed_now[]`, `prior_state_retained`, `kind?` |
 | `RECENT_HUMAN_CHANGE` | 409 | executing an action on a target a human changed less than the configured window ago (or by an emergency change) without a named human approval. Raised by the safety chain (§4.4) | `principal`, `age_minutes`, `commit`, `state_left`, `next_step` |
 | `VERIFICATION_MISSING` | 409 | closure with no passed verification | `current_status`, `next_step` |
-| `SOURCE_UNAVAILABLE` | 503 | the store, an AI or a telemetry source is unavailable | `cause`, `kind` |
+| `SOURCE_UNAVAILABLE` | 503 | the store, an AI or a telemetry source is unavailable. For the event store: execution is refused (fail closed) | `cause`, `kind`, and for the store `mode: read_only_analysis`, `execution: refused` |
 
 The three 409s that matter for the UI are `APPROVAL_MISSING`, `INVALID_TRANSITION` and `RECENT_HUMAN_CHANGE`; `VERIFICATION_MISSING`
 is the closure-specific one (§12 lists it separately). A replay of an applied action is **not** an error: `200` with `replayed: true`.
@@ -379,12 +447,18 @@ is the closure-specific one (§12 lists it separately). A replay of an applied a
 Section 9: `incident_detected`, `indicator_computed`, `cause_attributed`, `cause_declined`, `severity_changed`, `plan_proposed`,
 `approval_requested`, `action_executed`, `action_replayed`, `action_refused`, `recovery_verified`, `incident_resolved`,
 `incident_escalated`. Additions (§5): `status_changed`, `approval_decided`, `verification_failed`, `incident_reopened`,
-`incident_resumed`. Every event has `id`, `seq` (per incident), `type`, `at`, `actor`, `role`, `note`, optional `before`/`after`, and
+`incident_resumed`, `action_requested`, `action_undo_requested`, `action_failed`, `action_undone`. Every event has `id`, `seq` (per incident), `type`, `at`, `actor`, `role`, `note`, optional `before`/`after`, and
 the full `payload`. The log is append-only; the `incidents` row is a cache of the fold of its events.
 
 ## 8. Known limits
 
-- The cluster is not touched yet (R5): an executed action records the decision and the gate verdicts only.
+- The only Remediation adapter is the simulated cluster (Postgres); the Git pull-request adapter and saga compensation in reverse order come with P15. Switching adapters
+  is configuration (`ops.remediation.adapter`), read on every call, but there is no second adapter to switch to yet.
+- The simulated cluster is seeded from configuration revisions only; an object with no revision starts empty. Rungs that do not restore a previous value write a labelled marker field.
+- An undo does not move the incident status, and does not invalidate a recorded verification (P9 decides that).
+- A worker killed between applying and recording leaves the effect without its audit event until a worker re-claims the row (lease, default 30 s); the audit event is then written, not the effect.
+- The worker takes rows in order but several workers may run actions of one incident in parallel; the last one to finish moves the incident to VERIFYING.
+- The execution state is per incident key: the same idempotency key on another incident is another request.
 - The official `advanced/variants/gitops-sync-window.json` is declined by R2 in this build (it carries change events but no config revisions), so no plan can be made from it; the sync-window test grafts its `sync_windows` onto the self-heal fixture.
 - The low end of G's predicted flap needs a window from before the change; where the data has none it is reported as not computable.
 

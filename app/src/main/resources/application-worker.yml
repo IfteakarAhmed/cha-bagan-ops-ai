@@ -1,3 +1,7 @@
 # The worker is the same jar. It serves only /healthz and /readyz, on its own port.
 server:
   port: ${WORKER_PORT:8003}
+
+ops:
+  worker:
+    enabled: true

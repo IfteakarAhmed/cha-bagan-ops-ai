@@ -37,3 +37,11 @@ ops:
     path: ${AGENT_PATH:config/agent.yaml}              # autonomy levels, kill switch, action budgets (read only here)
   clock:
     mode: ${CLOCK_MODE:fixture}                        # fixture (now = decision_time else window.end) | system
+  remediation:
+    adapter: ${REMEDIATION_ADAPTER:simulated}          # simulated (Postgres-backed cluster); git-pr arrives with P15. Read on every call.
+  worker:
+    enabled: false                                     # true only under the worker profile: the API process never executes
+    poll-ms: ${WORKER_POLL_MS:500}
+    lease-seconds: ${WORKER_LEASE_SECONDS:30}          # a claimed row whose lease runs out is claimed again
+    max-attempts: ${WORKER_MAX_ATTEMPTS:3}             # transient failures only; a precondition or a refusal fails at once
+    retry-backoff-seconds: ${WORKER_BACKOFF_SECONDS:2}

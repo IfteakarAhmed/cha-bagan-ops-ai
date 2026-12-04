@@ -7,6 +7,8 @@ import com.chabagan.ops.core.incident.Permission;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.JsonNode;
 import java.util.Map;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -43,11 +45,23 @@ public class IncidentCommandController {
         return commands.decide(id, map(body), new IncidentCommand.Caller(actor, role));
     }
 
+    /** 202 when the action was accepted and queued for the worker; 200 for a replay of a key already accepted. */
     @PostMapping("/incidents/{id}/actions")
-    public Map<String, Object> actions(@PathVariable String id, @RequestBody(required = false) JsonNode body,
+    public ResponseEntity<Map<String, Object>> actions(@PathVariable String id, @RequestBody(required = false) JsonNode body,
             @RequestHeader(name = "X-Actor", required = false) String actor,
             @RequestHeader(name = "X-Role", required = false) String role) {
-        return commands.execute(id, map(body), new IncidentCommand.Caller(actor, role));
+        return accepted(commands.execute(id, map(body), new IncidentCommand.Caller(actor, role)));
+    }
+
+    @PostMapping("/incidents/{id}/actions/{actionId}/undo")
+    public ResponseEntity<Map<String, Object>> undo(@PathVariable String id, @PathVariable String actionId,
+            @RequestBody(required = false) JsonNode body, @RequestHeader(name = "X-Actor", required = false) String actor,
+            @RequestHeader(name = "X-Role", required = false) String role) {
+        return accepted(commands.undo(id, actionId, map(body), new IncidentCommand.Caller(actor, role)));
+    }
+
+    private static ResponseEntity<Map<String, Object>> accepted(Map<String, Object> out) {
+        return ResponseEntity.status(Boolean.TRUE.equals(out.get("replayed")) ? HttpStatus.OK : HttpStatus.ACCEPTED).body(out);
     }
 
     @PostMapping("/incidents/{id}/verification")

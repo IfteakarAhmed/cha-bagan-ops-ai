@@ -1,0 +1,13 @@
+# Test copy of agent-open.yaml with a budget of one action per hour: the second queued request must be held.
+autonomy:
+  default: L3
+  per_action:
+    retry_with_backoff: L3
+    refresh: L3
+    circuit_break_single_route: L3
+    roll_back: L2
+    quarantine: L2
+  kill_switch: false
+budgets:
+  max_actions_per_hour: 1
+  max_identical_plans: 100

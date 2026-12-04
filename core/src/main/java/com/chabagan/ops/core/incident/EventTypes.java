@@ -30,4 +30,12 @@ public final class EventTypes {
     public static final String VERIFICATION_FAILED = "verification_failed";
     public static final String INCIDENT_REOPENED = "incident_reopened";
     public static final String INCIDENT_RESUMED = "incident_resumed";
+    /** R5: an action was accepted and queued (outbox); nothing has been applied yet. */
+    public static final String ACTION_REQUESTED = "action_requested";
+    /** R5: an undo of an executed action was accepted and queued. */
+    public static final String ACTION_UNDO_REQUESTED = "action_undo_requested";
+    /** R5: the worker could not apply a queued action; the reason and the evidence are recorded. */
+    public static final String ACTION_FAILED = "action_failed";
+    /** R5: an executed action was taken back and the prior values restored. */
+    public static final String ACTION_UNDONE = "action_undone";
 }

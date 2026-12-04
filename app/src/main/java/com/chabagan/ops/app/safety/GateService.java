@@ -95,11 +95,25 @@ public class GateService {
      */
     public Decision evaluate(String incidentId, DatasetInfo d, Basis basis, ProposedAction action, String key,
             String approvedBy, int identicalPlans) {
-        return guards.chain().run(context(incidentId, d, basis, action, key, approvedBy, identicalPlans));
+        return guards.chain().run(context(incidentId, d, basis, action, key, approvedBy, identicalPlans, Long.MAX_VALUE));
+    }
+
+    /**
+     * The chain again at execution time, from the worker. The per-hour budget counts requests, so the request being
+     * executed must not count against itself: only requests recorded before {@code requestEventId} are counted.
+     */
+    public Decision evaluateAtExecution(String incidentId, DatasetInfo d, Basis basis, ProposedAction action, String key,
+            String approvedBy, long requestEventId) {
+        return guards.chain().run(context(incidentId, d, basis, action, key, approvedBy, 0, requestEventId));
     }
 
     GateContext context(String incidentId, DatasetInfo d, Basis basis, ProposedAction action, String key, String approvedBy,
             int identicalPlans) {
+        return context(incidentId, d, basis, action, key, approvedBy, identicalPlans, Long.MAX_VALUE);
+    }
+
+    GateContext context(String incidentId, DatasetInfo d, Basis basis, ProposedAction action, String key, String approvedBy,
+            int identicalPlans, long beforeEventId) {
         SafetyConfig cfg = safety.current();
         var ctx = d.context();
         Set<String> humans = new LinkedHashSet<>();
@@ -117,7 +131,8 @@ public class GateService {
             evidence = flap.evidence(d, owner, cfg);
             predicted = flap.predict(d, basis.cause(), owner, changes, cfg, slo.current());
         }
-        int lastHour = events.countSince(EventTypes.ACTION_EXECUTED, clock.now().minus(Duration.ofHours(1)));
+        // Requests, not executions: with a queue, a burst of accepted requests would all pass before the first one ran.
+        int lastHour = events.countRequestsSince(EventTypes.ACTION_REQUESTED, clock.now().minus(Duration.ofHours(1)), beforeEventId);
         return GateContext.builder(action, clock.now(), cfg).incident(incidentId).changes(changes).humans(humans)
                 .emergencyPattern(ctx.declaredEmergencyPattern()).controllers(controllers).windows(windows)
                 .gitopsEvidence(evidence).flap(predicted).blast(basis.facts().scope(), basis.facts().services())
