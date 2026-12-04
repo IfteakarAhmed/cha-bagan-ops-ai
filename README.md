@@ -111,6 +111,19 @@ says `method: "simulated"`; closure only by a role that may close.
 Other scenarios that run through the same API (observed or covered by tests): B–E attribution and impact, **F** (plan held: a person changed the object 22 min earlier and the commit is an emergency change),
 **G** (plan refused and escalated: Argo CD self-heal would revert the change). See limitations for H and the advanced scenarios.
 
+## Before a live demo
+
+Tick these in order; each one catches a failure that has already happened in rehearsal.
+
+- [ ] `docker compose up -d db` is up (`docker ps` shows `chabagan-db`); `GET http://localhost:8001/readyz` says `READY`, `database: UP`, `event_store: WRITABLE`.
+- [ ] The **worker** is running (`GET http://localhost:8003/readyz`). Without it *Run fix* only queues and the incident never reaches VERIFYING.
+- [ ] The console was started with `VITE_USE_MOCKS=false VITE_API_BASE=http://localhost:8001` (a plain `npm run dev` is mock mode). The header shows **api** in green and the Dashboard shows `database UP`, `event_store WRITABLE`. In real mode only the Dashboard's worker/queue/action strip carries a `mock` badge; any other `mock` badge means mock mode is on.
+- [ ] The console URL is `http://localhost:5173` or `:5174` (other origins need `CORS_ALLOWED_ORIGINS`). If 5173 was taken, use the port Vite printed.
+- [ ] Reset the data so no old `INC-0001` is reused: `curl -s -XPOST localhost:8001/admin/reset -H 'X-Actor: demo' -H 'X-Role: platform_engineer'`, then reload the page.
+- [ ] Role selector on **SRE on call**. Browser at a size where the guided card and the *Show details* panels are visible.
+- [ ] Rehearse once end to end (*Run scenario A end to end* → Propose plan → Approve fix → Run fix → Close), then reset again.
+- [ ] Have the curl backup in [docs/DEMO-SCRIPT.md](docs/DEMO-SCRIPT.md) open in a terminal, and be ready to say: replayed fixtures, rules not a model, simulated cluster, simulated verification for A.
+
 ## Ingest and replay
 
 `POST /scenarios/replay?file=<path under fixtures/>` loads a fixture and returns a stable `dataset_id` (`corrected/scenario-A.compact.json` becomes `corrected-scenario-A`).
