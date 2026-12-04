@@ -466,3 +466,12 @@ the full `payload`. The log is append-only; the `incidents` row is a cache of th
 - `blast_radius` is a recomputable view refreshed from telemetry; it is not part of the event fold.
 - `PUT /slo` is not role-gated yet.
 - One incident per dataset and service: a later recurrence reuses it until the recurrence rule (statement §8) is built.
+
+
+## A9: self-measured verification (additions, no new error codes)
+
+- `POST /incidents/{id}/verification` re-measures the user-visible indicator on the data after the change; the worker also does it right after an execution (`trigger: auto`). `recovered` in the body is optional and never decides; a disagreement is stored as `caller_claim.agrees_with_measurement=false`.
+- Events: `recovery_verified` (RECOVERED), `verification_failed` (NOT_RECOVERED, back to PLANNING, and `incident_escalated` with an `evidence_bundle` once `escalate_after_failed_verifications` is reached), `verification_inconclusive` (INSUFFICIENT_DATA, stays VERIFYING, nothing claimed).
+- Payload: `method` = `measured` | `simulated` | `none`, `before`, `after` (errors, total, error_rate, burn_rate), `threshold_burn_below`, `post_window`, `cause_removed`, `symptom_resolved`, `reason`. `simulated` numbers come from the config-driven profile in `config/verification.yaml` and are used only when the dataset holds too little data after the change.
+- A rung that was tried and did not recover is skipped by the ladder ("already tried and did not recover"), so the same action is never proposed again.
+- `POST .../closure`: `budget_consumed_percent` is optional; when absent it is computed from the stored indicator (`budget_source: computed`).

@@ -1,0 +1,13 @@
+# A9 / R6: how recovery is verified. Nothing here is a code constant.
+verification:
+  recovered_burn_below: 1.0        # verified only if the post-action burn rate falls below this (1x = the budget is no longer draining)
+  min_post_action_seconds: 30      # less post-action data than this is INSUFFICIENT_DATA, never "recovered"
+  attempt_context_key: remediation_attempt   # dataset context entry whose `at` is the time the change took effect (replay); else the action's own time
+  escalate_after_failed_verifications: 1     # failed verifications on one incident before it is handed to a person (no loop)
+  # Used only when the dataset holds too little data after the change. Every such number is labelled method="simulated".
+  simulated:
+    enabled: true
+    requires_cause_removed: true      # simulated recovery is only emitted when the changed field holds the intended value
+    actions:
+      roll_back:
+        residual_error_rate: 0.0002   # error rate the simulated cluster emits after an effective roll back (needs the cause removed)

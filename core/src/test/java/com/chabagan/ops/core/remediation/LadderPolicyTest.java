@@ -42,6 +42,15 @@ class LadderPolicyTest {
     }
 
     @Test
+    void aRungThatWasTriedAndDidNotRecoverIsNeverProposedAgain() {
+        LadderDecision d = new LadderPolicy(LADDER, Map.of())
+                .decide(facts("CONFIG", "pool", true).withTried(Map.of("roll_back", "burn 98x after the change (event 7)")));
+        assertThat(d.chosen().id()).isEqualTo("escalate");
+        assertThat(d.considered().get(1).outcome()).isEqualTo("skipped");
+        assertThat(d.considered().get(1).reason()).contains("already tried and did not recover").contains("event 7");
+    }
+
+    @Test
     void aMoreSpecificCauseStopsAtAnEarlierRung() {
         assertThat(new LadderPolicy(LADDER, Map.of()).decide(facts("CONFIG", "transient", true)).chosen().id()).isEqualTo("retry");
     }

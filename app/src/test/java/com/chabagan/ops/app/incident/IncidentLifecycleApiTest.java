@@ -25,7 +25,8 @@ import org.springframework.test.web.servlet.MvcResult;
 
 /** The incident lifecycle through the API, with the events it leaves behind. Needs the compose database. */
 @SpringBootTest(properties = {"ops.agent.path=src/test/resources/gate/agent-open.yaml",
-        "ops.safety.path=src/test/resources/gate/safety-open.yaml"})
+        "ops.safety.path=src/test/resources/gate/safety-open.yaml",
+        "ops.verification.path=src/test/resources/gate/verification-sim.yaml", "ops.verification.auto=false"})
 @AutoConfigureMockMvc
 class IncidentLifecycleApiTest {
 
@@ -173,14 +174,14 @@ class IncidentLifecycleApiTest {
     void theReturnPathsKeepTheirReasonsAndTheOriginalClosure() throws Exception {
         String id = open(mvc, jdbc, "ATTRIBUTED").incidentId();
         String base = "/incidents/" + id;
-        ok(post(mvc, base + "/plans", plan("P-1", action("A-1", false)), PLATFORM));
+        ok(post(mvc, base + "/plans", plan("P-1", withAction(action("A-1", false), "circuit_break")), PLATFORM));
         assertThat(status(mvc, id)).isEqualTo("PLANNING");   // nothing needs approval: stays in PLANNING until acted on
-        accepted(post(mvc, base + "/actions", run("P-1", "A-1", "k-1"), AGENT));
+        accepted(post(mvc, base + "/actions", withAction(run("P-1", "A-1", "k-1"), "circuit_break"), AGENT));
         worker.drain();
         assertThat(status(mvc, id)).isEqualTo("VERIFYING");
 
         // the indicator did not recover: back to PLANNING with the reason recorded
-        JsonNode failed = ok(post(mvc, base + "/verification", Map.of("recovered", false, "reason", "still 14% errors"), AGENT));
+        JsonNode failed = ok(post(mvc, base + "/verification", Map.of("recovered", true, "reason", "a person says so; the measurement says otherwise"), AGENT));
         assertThat(failed.get("status").asText()).isEqualTo("PLANNING");
         assertThat(types(mvc, id)).contains("verification_failed");
 

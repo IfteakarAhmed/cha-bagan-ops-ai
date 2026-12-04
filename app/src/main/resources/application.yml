@@ -35,6 +35,9 @@ ops:
     path: ${LADDER_PATH:config/ladder.yaml}            # R4 recovery ladder: rungs, classifications, policy conditions; re-read when the file changes
   safety:
     path: ${SAFETY_PATH:config/safety.yaml}            # R4 safety chain: guard order, human-recency minutes, patterns, blast-radius limit
+  verification:
+    path: ${VERIFICATION_PATH:config/verification.yaml}  # A9: recovery threshold, minimum post-action data, escalation, labelled simulated profile
+    auto: ${VERIFICATION_AUTO:true}                     # the worker re-measures right after an execution
   agent:
     path: ${AGENT_PATH:config/agent.yaml}              # autonomy levels, kill switch, action budgets (read only here)
   clock:

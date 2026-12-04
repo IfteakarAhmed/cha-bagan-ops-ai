@@ -141,6 +141,11 @@ final class LifecycleSupport {
         return a;
     }
 
+    static Map<String, Object> withAction(Map<String, Object> a, String action) {
+        a.put("action", action);
+        return a;
+    }
+
     static Map<String, Object> run(String planId, String actionId, String key) {
         Map<String, Object> a = new LinkedHashMap<>();
         a.put("plan_id", planId);

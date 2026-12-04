@@ -24,7 +24,8 @@ import org.springframework.test.web.servlet.MockMvc;
  * approval, state. Every body is {error, message, detail}.
  */
 @SpringBootTest(properties = {"ops.agent.path=src/test/resources/gate/agent-open.yaml",
-        "ops.safety.path=src/test/resources/gate/safety-open.yaml"})
+        "ops.safety.path=src/test/resources/gate/safety-open.yaml",
+        "ops.verification.path=src/test/resources/gate/verification-sim.yaml", "ops.verification.auto=false"})
 @AutoConfigureMockMvc
 class ApiErrorsTest {
 
@@ -55,7 +56,7 @@ class ApiErrorsTest {
                 .asText()).isEqualTo("requires_approval");
         error(post(mvc, base + "/actions", Map.of("plan_id", "P"), SRE), 400, "INVALID_INPUT");
         error(post(mvc, base + "/closure", Map.of("recovery", "x", "budget_consumed_percent", -1), SRE), 400, "INVALID_INPUT");
-        error(post(mvc, base + "/verification", Map.of("recovered", false), SRE), 400, "INVALID_INPUT");   // reason needed
+        error(post(mvc, base + "/verification", Map.of("recovered", "yes"), SRE), 400, "INVALID_INPUT");   // evidence only, but typed
         error(post(mvc, base + "/approvals", Map.of("plan_id", "P", "decision", "escalate"), SRE), 400, "INVALID_INPUT");
         // not JSON, and not an object
         error(mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post(base + "/plans").contentType(MediaType.APPLICATION_JSON).content("not json")
@@ -140,15 +141,15 @@ class ApiErrorsTest {
         error(post(mvc, "/incidents/" + id + "/verification", Map.of("recovered", true), "Service owner"), 403, "FORBIDDEN_ROLE");
         // 3 idempotency beats 4 authorisation and 5 state: a replay is answered even by a caller who may no longer act
         String base = "/incidents/" + id;
-        ok(post(mvc, base + "/plans", plan("P-1", action("A-1", false)), SRE));
-        accepted(post(mvc, base + "/actions", run("P-1", "A-1", "k-1"), AGENT));
+        ok(post(mvc, base + "/plans", plan("P-1", withAction(action("A-1", false), "circuit_break")), SRE));
+        accepted(post(mvc, base + "/actions", withAction(run("P-1", "A-1", "k-1"), "circuit_break"), AGENT));
         worker.drain();
         assertThat(status(mvc, id)).isEqualTo("VERIFYING");
-        JsonNode replay = ok(post(mvc, base + "/actions", run("P-1", "A-1", "k-1"), "Service owner"));
+        JsonNode replay = ok(post(mvc, base + "/actions", withAction(run("P-1", "A-1", "k-1"), "circuit_break"), "Service owner"));
         assertThat(replay.get("replayed").asBoolean()).isTrue();
         assertThat(replay.get("outcome").get("result").asText()).isEqualTo("applied");
         // 4 approval beats 5 state: an unapproved action on a plan awaiting approval is APPROVAL_MISSING, not INVALID_TRANSITION
-        ok(post(mvc, base + "/verification", Map.of("recovered", false, "reason", "no"), SRE));
+        ok(post(mvc, base + "/verification", Map.of("recovered", true, "reason", "claimed; the measurement decides"), SRE));   // measured: not recovered -> PLANNING
         ok(post(mvc, base + "/plans", plan("P-2", action("A-2", true)), SRE));
         error(post(mvc, base + "/actions", run("P-2", "A-2", "k-2"), AGENT), 409, "APPROVAL_MISSING");
     }

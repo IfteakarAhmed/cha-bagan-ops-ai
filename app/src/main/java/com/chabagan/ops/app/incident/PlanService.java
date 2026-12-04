@@ -51,9 +51,11 @@ public class PlanService {
     private final Clock clock;
     private final GateService gate;
     private final DatasetRepository datasets;
+    private final VerificationService verification;
 
     public PlanService(IncidentLifecycle lifecycle, RoleGuard roles, EventLog events, Clock clock, GateService gate,
-            DatasetRepository datasets) {
+            DatasetRepository datasets, VerificationService verification) {
+        this.verification = verification;
         this.lifecycle = lifecycle;
         this.roles = roles;
         this.events = events;
@@ -116,7 +118,7 @@ public class PlanService {
         Map<String, Object> ladderOut = new LinkedHashMap<>();
         String summary;
         if (fromLadder) {
-            LadderDecision choice = policy.decide(basis.facts());
+            LadderDecision choice = policy.decide(basis.facts().withTried(verification.tried(incidentId, null)));
             Rung rung = choice.chosen();
             String target = basis.facts().target();
             actions.add(policy.action(rung, "ACT-001", target, choice.reason(), basis.facts(), false));

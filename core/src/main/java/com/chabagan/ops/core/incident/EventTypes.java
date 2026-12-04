@@ -28,6 +28,8 @@ public final class EventTypes {
     public static final String STATUS_CHANGED = "status_changed";
     public static final String APPROVAL_DECIDED = "approval_decided";
     public static final String VERIFICATION_FAILED = "verification_failed";
+    /** R6: the post-action data was too thin to claim recovery or failure; the incident stays VERIFYING. */
+    public static final String VERIFICATION_INCONCLUSIVE = "verification_inconclusive";
     public static final String INCIDENT_REOPENED = "incident_reopened";
     public static final String INCIDENT_RESUMED = "incident_resumed";
     /** R5: an action was accepted and queued (outbox); nothing has been applied yet. */
