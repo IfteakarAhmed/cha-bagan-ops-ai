@@ -8,7 +8,7 @@ import { Drawer } from '../ui/Drawer'
 import { ErrorNote } from '../ui/ErrorNote'
 import { EvidenceChips, flattenEvidence, type EvidenceChipItem } from './EvidenceChips'
 
-export function AttributionCard({ a, error }: { a: Attribution | null; error: ErrorInfo | null }) {
+export function AttributionCard({ a, datasetId, error }: { a: Attribution | null; datasetId?: string; error: ErrorInfo | null }) {
   const [open, setOpen] = useState<EvidenceChipItem | null>(null)
   const [rawRecord, setRawRecord] = useState<unknown>(undefined)
 
@@ -19,9 +19,10 @@ export function AttributionCard({ a, error }: { a: Attribution | null; error: Er
       return
     }
     setRawRecord(undefined)
-    if (!a?.dataset_id) return
+    const dsId = a?.dataset_id ?? datasetId
+    if (!dsId) return
     try {
-      const res = await api.observations(a.dataset_id, item.kind)
+      const res = await api.observations(dsId, item.kind)
       const found = (res.items ?? []).find((x) => typeof x === 'object' && x !== null && 'id' in x && (x as { id: unknown }).id === item.ref.id)
       setRawRecord(found ?? item.ref)
     } catch {
@@ -56,9 +57,11 @@ export function AttributionCard({ a, error }: { a: Attribution | null; error: Er
       aside={
         <div className="flex items-center gap-2">
           <Badge tone={isDeclined ? 'warn' : 'info'}>{a.status}</Badge>
-          <Badge tone="warn" title="Processing state is separate from human confirmation">
-            {a.processing}
-          </Badge>
+          {a.processing && (
+            <Badge tone="warn" title="Processing state is separate from human confirmation">
+              {a.processing}
+            </Badge>
+          )}
         </div>
       }
     >
@@ -68,11 +71,11 @@ export function AttributionCard({ a, error }: { a: Attribution | null; error: Er
         <dd className="text-slate-200">{a.cause_kind ?? 'unattributed'}</dd>
         <dt className="text-slate-500">Object</dt>
         <dd className="font-mono text-slate-200">{objLabel}</dd>
-        {a.fields.length > 0 && (
+        {(a.fields ?? []).length > 0 && (
           <>
             <dt className="text-slate-500">Fields</dt>
             <dd className="space-y-1">
-              {a.fields.map((ch) => (
+              {(a.fields ?? []).map((ch) => (
                 <div key={`${ch.field}:${ch.revision_id ?? ''}`} className="font-mono text-xs text-slate-200">
                   {ch.field}: <span className="text-red-300">{ch.previous_value ?? '—'}</span> → <span className="text-emerald-300">{ch.current_value ?? '—'}</span>
                 </div>
@@ -98,11 +101,11 @@ export function AttributionCard({ a, error }: { a: Attribution | null; error: Er
 
       {a.summary && <p className="mt-3 text-sm text-slate-300">{a.summary}</p>}
 
-      {a.missing_evidence.length > 0 && (
+      {(a.missing_evidence ?? []).length > 0 && (
         <div className="mt-3 rounded border border-amber-900/70 bg-amber-950/30 p-3 text-xs text-amber-200">
           <div className="font-semibold uppercase tracking-wider text-amber-300">Missing evidence / notes</div>
           <ul className="mt-1 space-y-1">
-            {a.missing_evidence.map((m, idx) => (
+            {(a.missing_evidence ?? []).map((m, idx) => (
               <li key={idx}>
                 <span className="font-mono">{m.kind}</span>: {m.what}
               </li>
@@ -115,11 +118,11 @@ export function AttributionCard({ a, error }: { a: Attribution | null; error: Er
       <h3 className="mb-2 mt-4 text-xs font-semibold uppercase tracking-wider text-slate-500">Evidence</h3>
       <EvidenceChips items={chips} onOpen={(item) => void openChip(item)} />
 
-      {a.ruled_out.length > 0 && (
+      {(a.ruled_out ?? []).length > 0 && (
         <>
           <h3 className="mb-2 mt-4 text-xs font-semibold uppercase tracking-wider text-slate-500">Ruled out</h3>
           <ul className="space-y-1 text-xs text-slate-400">
-            {a.ruled_out.map((r, idx) => (
+            {(a.ruled_out ?? []).map((r, idx) => (
               <li key={r.record_id ?? idx}>
                 <span className="font-mono text-slate-300">{r.candidate}</span>: {r.reason}
               </li>

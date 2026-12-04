@@ -1,11 +1,13 @@
-// API types. Backend Jackson uses SNAKE_CASE (Section 12).
-// CONFIRMED against origin/main controllers & core records:
-//   /readyz, /services, /slo (GET/PUT), /scenarios, /scenarios/replay,
-//   /scenarios/{id}/indicator, /scenarios/{id}/attribution, /scenarios/{id}/impact
-// MOCK-ONLY (not yet on origin/main):
-//   GET /incidents, GET /incidents/{id}, GET /history/{id}, ScenarioFile.pipeline, Readyz.checks.ai
+// API types matching docs/API-CONTRACT.md (slice A6) and earlier slices.
+// Backend Jackson uses SNAKE_CASE everywhere; timestamps are UTC ISO-8601 (displayed in BST +06:00).
 
-export const ROLES = ['SRE on call', 'Platform engineer', 'Service owner', 'Engineering manager'] as const
+export const ROLES = [
+  'SRE on call',
+  'Platform engineer',
+  'Service owner',
+  'Engineering manager',
+  'auto-agent',
+] as const
 export type Role = (typeof ROLES)[number]
 
 export interface ApiErrorBody {
@@ -247,7 +249,7 @@ export interface ReplayResult {
   now: string
 }
 
-// ---- attribution (R2, matches core/attribution/Attribution.java + AttributionService.View) ----
+// ---- attribution (R2) ----
 export interface MetricRef {
   name: string
   series_ids: string[]
@@ -262,12 +264,12 @@ export interface MechanismRef {
 export interface CauseObject {
   kind: string
   name: string
-  subset: string | null
-  applies_to: string | null
-  scoped_by: string | null
-  edge_path: boolean | null
-  user_visible: boolean
-  directory_listed: boolean
+  subset?: string | null
+  applies_to?: string | null
+  scoped_by?: string | null
+  edge_path?: boolean | null
+  user_visible?: boolean
+  directory_listed?: boolean
 }
 export interface FieldChange {
   field: string
@@ -297,9 +299,9 @@ export interface EvidenceRef {
   raw?: unknown
 }
 export interface AttributionEvidence {
-  metrics: EvidenceRef[]
-  logs: EvidenceRef[]
-  spans: EvidenceRef[]
+  metrics?: EvidenceRef[]
+  logs?: EvidenceRef[]
+  spans?: EvidenceRef[]
 }
 export interface RuledOut {
   candidate: string
@@ -315,36 +317,36 @@ export interface MissingEvidence {
   what: string
 }
 export interface Attribution {
-  dataset_id: string
+  dataset_id?: string
   status: string
-  processing: string
+  processing?: string
   cause_kind: string | null
-  symptom_service: string | null
-  failure_mode: string | null
-  failure_mode_description: string | null
-  mechanism: MechanismRef | null
+  symptom_service?: string | null
+  failure_mode?: string | null
+  failure_mode_description?: string | null
+  mechanism?: MechanismRef | null
   object: CauseObject | null
-  fields: FieldChange[]
-  change_event: ChangeEventRef | null
-  evidence: AttributionEvidence
-  ruled_out: RuledOut[]
-  not_the_cause: NotTheCause[]
-  missing_evidence: MissingEvidence[]
-  review_question: string | null
-  summary: string
-  decision_time: string | null
-  notes: string[]
-  failing_services: string[]
+  fields?: FieldChange[]
+  change_event?: ChangeEventRef | null
+  evidence?: AttributionEvidence
+  ruled_out?: RuledOut[]
+  not_the_cause?: NotTheCause[]
+  missing_evidence?: MissingEvidence[]
+  review_question?: string | null
+  summary?: string
+  decision_time?: string | null
+  notes?: string[]
+  failing_services?: string[]
 }
 
-// ---- impact (R3, matches core/impact/Impact.java, BlastRadius.java, Severity.java) ----
+// ---- impact (R3) ----
 export interface AffectedService {
   service: string
   role: string
   hops: number
   edge_path: boolean | null
-  via: string | null
-  limit: string | null
+  via?: string | null
+  limit?: string | null
 }
 export interface AffectedRoute {
   route: string
@@ -360,11 +362,11 @@ export interface BlastRadiusData {
   scope: string
   basis: string
   services: AffectedService[]
-  instances: string[]
-  routes: AffectedRoute[]
-  healthy_routes: string[]
-  not_affected: NotAffected[]
-  notes: string[]
+  instances?: string[]
+  routes?: AffectedRoute[]
+  healthy_routes?: string[]
+  not_affected?: NotAffected[]
+  notes?: string[]
 }
 export interface SeverityFactor {
   rule: string
@@ -414,13 +416,16 @@ export interface AttributionView {
   severity: Record<string, unknown> | null
 }
 
-// ---- incidents & history (MOCK-ONLY until backend adds list/detail/history endpoints) ----
+// ---- incidents, lifecycle, history (slice A6, docs/API-CONTRACT.md) ----
 export const SEVERITIES = ['SEV-1', 'SEV-2', 'SEV-3', 'UNATTRIBUTED'] as const
+export const HUMAN_SEVERITIES = ['SEV-1', 'SEV-2', 'SEV-3'] as const
 export const STATUSES = [
   'DETECTED',
   'ATTRIBUTING',
+  'ATTRIBUTED',
   'NEEDS_REVIEW',
   'PLANNING',
+  'AWAITING_APPROVAL',
   'EXECUTING',
   'VERIFYING',
   'RESOLVED',
@@ -429,25 +434,65 @@ export const STATUSES = [
 export type IncidentStatus = (typeof STATUSES)[number]
 
 export interface Incident {
-  id: string
-  title: string
+  incident_id: string
+  title: string | null
+  scenario: string | null
   service: string
   dataset_id: string
-  severity: string
   status: string
-  detected_at: string
+  severity: string
+  severity_reason: string | null
+  severity_set_by: string | null
+  opened_at: string
+  opened_by: string | null
   updated_at: string
+  closed_at: string | null
 }
-export interface IncidentDetail extends Incident {
-  severity_reason: string
+
+export interface PlanAction {
+  action_id: string
+  action: string
+  target: string
+  requires_approval: boolean
+  ladder_level?: string | null
+  approval: string
+  executed: boolean
 }
-export interface IncidentPatch {
-  severity?: string
-  status?: string
-  reason: string
+export interface PlanRecord {
+  plan_id: string
+  summary: string
+  proposed_by?: string | null
+  actions: PlanAction[]
+}
+export interface VerificationRecord {
+  recovered: boolean
+  reason: string | null
+  indicator?: Record<string, unknown> | null
+  incident_id?: string
+  note?: string
+}
+export interface ClosureRecord {
+  recovery: string
+  budget_consumed_percent: number
+  closed_by?: string | null
+  verification_event_id?: number | null
+  incident_id?: string
+  note?: string
+}
+export interface IncidentAttributionBlock {
+  generated: Attribution | null
+  generated_event_id: number | null
+  review: Record<string, unknown> | null
+}
+export interface IncidentIndicatorBlock {
+  available: boolean
+  reason?: string | null
+  reading?: string
+  services?: ServiceIndicator[]
 }
 export interface HistoryEvent {
   id: number
+  seq?: number
   type: string
   at: string
   actor: string
@@ -456,8 +501,60 @@ export interface HistoryEvent {
   note: string
   before?: unknown
   after?: unknown
+  idempotency_key?: string | null
+  payload?: unknown
 }
 export interface HistoryResponse {
   entity_id: string
   events: HistoryEvent[]
+}
+
+export interface IncidentDetail extends Incident {
+  blast_radius: BlastRadiusData | null
+  verification: VerificationRecord | null
+  closure: ClosureRecord | null
+  attribution: IncidentAttributionBlock | null
+  plans: PlanRecord[]
+  indicator: IncidentIndicatorBlock | null
+  history: HistoryEvent[]
+}
+
+// ---- command payloads ----
+export interface IncidentPatch {
+  severity?: string
+  status?: string
+  reason: string
+}
+export interface ApprovalPayload {
+  plan_id: string
+  decision: 'approve' | 'reject'
+  action_id?: string
+  reason?: string
+}
+export interface ExecuteActionPayload {
+  plan_id: string
+  action_id: string
+  action: string
+  target: string
+  idempotency_key: string
+}
+export interface VerificationPayload {
+  recovered: boolean
+  reason?: string
+  indicator?: Record<string, unknown>
+}
+export interface ClosurePayload {
+  recovery: string
+  budget_consumed_percent: number
+}
+export interface ReasonPayload {
+  reason: string
+}
+export interface CommandResponse {
+  incident_id: string
+  status: string
+  event?: { id: number; type: string; actor: string; role: string; at: string }
+  transitions?: { from: string; to: string }[]
+  replayed?: boolean
+  [key: string]: unknown
 }

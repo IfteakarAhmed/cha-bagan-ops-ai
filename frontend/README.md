@@ -20,8 +20,8 @@ VITE_API_BASE=http://localhost:8080
 ```
 
 - `VITE_API_BASE` defaults to `http://localhost:8080` (set it to `""` to use relative URLs through Vite's dev proxy).
-- Real endpoints wired when `VITE_USE_MOCKS=false`: `GET /readyz`, `GET /services`, `GET /slo`, `PUT /slo`, `GET /scenarios`, `POST /scenarios/replay`, `GET /scenarios/{datasetId}/indicator`, `GET /scenarios/{datasetId}/attribution`, `GET /scenarios/{datasetId}/impact`, `GET /observations`.
-- Panels whose backend endpoints are not yet implemented (incident list, lifecycle status, history timeline) stay on mock data and display a `mock` badge.
+- Real endpoints wired when `VITE_USE_MOCKS=false`: `GET /readyz`, `GET /services`, `GET /slo`, `PUT /slo`, `GET /scenarios`, `POST /scenarios/replay`, `GET /scenarios/{datasetId}/indicator`, `GET /scenarios/{datasetId}/attribution`, `GET /scenarios/{datasetId}/impact`, `GET /observations`, `GET /incidents`, `GET /incidents/{id}`, `GET /incidents/{id}/timeline`, `GET /history/{id}`, `PATCH /incidents/{id}`, and lifecycle actions (`POST /incidents/{id}/{approvals,actions,verification,closure,escalation,resume,reopen}`).
+- Only panels without a backend endpoint yet (Scenario Runner pipeline stage progress) keep a `mock` badge in mock mode.
 
 ## Commands
 

@@ -3,7 +3,11 @@
 import { mockTransport } from './mocks/transport'
 import type {
   ApiErrorBody,
+  ApprovalPayload,
   AttributionView,
+  ClosurePayload,
+  CommandResponse,
+  ExecuteActionPayload,
   HistoryResponse,
   Impact,
   Incident,
@@ -11,6 +15,7 @@ import type {
   IncidentPatch,
   IndicatorResponse,
   Readyz,
+  ReasonPayload,
   ReplayResult,
   Role,
   ScenariosResponse,
@@ -18,18 +23,15 @@ import type {
   SloConfig,
   SloPatch,
   SloPutResponse,
+  VerificationPayload,
 } from './types'
 
 export const USE_MOCKS = import.meta.env.VITE_USE_MOCKS !== 'false'
 export const API_BASE = (import.meta.env.VITE_API_BASE ?? 'http://localhost:8080').replace(/\/+$/, '')
 
-/** Which panels currently rely on mock data (either because USE_MOCKS=true or the endpoint is not on the backend yet). */
+/** Panels that still have no backend API endpoint (or are running under VITE_USE_MOCKS=true). */
 export const MOCK_PANEL = {
-  incidents: true,
-  lifecycle: true,
-  history: true,
   pipeline: USE_MOCKS,
-  impact: USE_MOCKS,
 }
 
 export type Method = 'GET' | 'PUT' | 'POST' | 'PATCH'
@@ -39,6 +41,7 @@ export interface Req {
   query?: Record<string, string | undefined>
   body?: unknown
   role: Role
+  actor: string
 }
 type Transport = (req: Req) => Promise<unknown>
 
@@ -63,15 +66,25 @@ export function toErrorInfo(e: unknown): ErrorInfo {
   return { error: 'UNKNOWN_ERROR', message: String(e) }
 }
 
-const httpTransport: Transport = async ({ method, path, query, body, role }) => {
-  const qs = new URLSearchParams(Object.entries(query ?? {}).filter((e): e is [string, string] => e[1] !== undefined))
+const actorForRole = (r: Role) =>
+  r
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-|-$/g, '')
+
+const httpTransport: Transport = async ({ method, path, query, body, role, actor }) => {
+  const qs = new URLSearchParams(Object.entries(query ?? {}).filter((e): e is [string, string] => e[1] !== undefined && e[1] !== ''))
   const suffix = qs.size ? `${path}?${qs}` : path
   const url = API_BASE ? `${API_BASE}${suffix}` : suffix
   let res: Response
   try {
     res = await fetch(url, {
       method,
-      headers: { 'X-Role': role, ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}) },
+      headers: {
+        'X-Role': role,
+        'X-Actor': actor,
+        ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+      },
       body: body !== undefined ? JSON.stringify(body) : undefined,
     })
   } catch {
@@ -89,24 +102,30 @@ const httpTransport: Transport = async ({ method, path, query, body, role }) => 
   return json
 }
 
-let role: Role = 'SRE on call'
+let currentRole: Role = 'SRE on call'
 export const setRole = (r: Role) => {
-  role = r
+  currentRole = r
 }
 
 async function call<T>(
   method: Method,
   path: string,
-  opts: { query?: Req['query']; body?: unknown; mockOnly?: boolean } = {},
+  opts: { query?: Req['query']; body?: unknown } = {},
 ): Promise<T> {
-  const transport: Transport = USE_MOCKS || opts.mockOnly ? mockTransport : httpTransport
-  return (await transport({ method, path, role, query: opts.query, body: opts.body })) as T
+  const transport: Transport = USE_MOCKS ? mockTransport : httpTransport
+  return (await transport({
+    method,
+    path,
+    role: currentRole,
+    actor: actorForRole(currentRole),
+    query: opts.query,
+    body: opts.body,
+  })) as T
 }
 
 const enc = encodeURIComponent
 
 export const api = {
-  // Real backend endpoints (on origin/main)
   readyz: () => call<Readyz>('GET', '/readyz'),
   services: (scenario?: string) => call<ServicesResponse>('GET', '/services', { query: { scenario } }),
   getSlo: () => call<SloConfig>('GET', '/slo'),
@@ -122,10 +141,26 @@ export const api = {
   observations: (scenario: string, kind: string, limit = 100) =>
     call<{ items?: unknown[] }>('GET', '/observations', { query: { scenario, kind, limit: String(limit) } }),
 
-  // Mock-only endpoints (not yet on backend)
-  incidents: () => call<Incident[]>('GET', '/incidents', { mockOnly: true }),
-  incident: (id: string) => call<IncidentDetail>('GET', `/incidents/${enc(id)}`, { mockOnly: true }),
-  history: (id: string) => call<HistoryResponse>('GET', `/history/${enc(id)}`, { mockOnly: true }),
+  // Real slice-A6 incident, timeline, severity, and lifecycle endpoints
+  incidents: (filters?: { severity?: string; status?: string; service?: string }) =>
+    call<Incident[]>('GET', '/incidents', { query: filters }),
+  incident: (id: string) => call<IncidentDetail>('GET', `/incidents/${enc(id)}`),
+  timeline: (id: string) => call<HistoryResponse>('GET', `/incidents/${enc(id)}/timeline`),
+  history: (id: string) => call<HistoryResponse>('GET', `/history/${enc(id)}`),
   patchIncident: (id: string, patch: IncidentPatch) =>
-    call<IncidentDetail>('PATCH', `/incidents/${enc(id)}`, { body: patch, mockOnly: true }),
+    call<CommandResponse>('PATCH', `/incidents/${enc(id)}`, { body: patch }),
+  approveOrReject: (id: string, payload: ApprovalPayload) =>
+    call<CommandResponse>('POST', `/incidents/${enc(id)}/approvals`, { body: payload }),
+  executeAction: (id: string, payload: ExecuteActionPayload) =>
+    call<CommandResponse>('POST', `/incidents/${enc(id)}/actions`, { body: payload }),
+  verify: (id: string, payload: VerificationPayload) =>
+    call<CommandResponse>('POST', `/incidents/${enc(id)}/verification`, { body: payload }),
+  close: (id: string, payload: ClosurePayload) =>
+    call<CommandResponse>('POST', `/incidents/${enc(id)}/closure`, { body: payload }),
+  escalate: (id: string, payload: ReasonPayload) =>
+    call<CommandResponse>('POST', `/incidents/${enc(id)}/escalation`, { body: payload }),
+  resume: (id: string, payload: ReasonPayload) =>
+    call<CommandResponse>('POST', `/incidents/${enc(id)}/resume`, { body: payload }),
+  reopen: (id: string, payload: ReasonPayload) =>
+    call<CommandResponse>('POST', `/incidents/${enc(id)}/reopen`, { body: payload }),
 }

@@ -32,11 +32,11 @@ export function BlastRadius({ data, isMock }: { data: BlastRadiusData | null | u
               </li>
             ))}
           </ul>
-          {data.routes.length > 0 && (
+          {(data.routes ?? []).length > 0 && (
             <div className="border-t border-slate-800 pt-2">
               <div className="mb-1 text-xs font-semibold uppercase tracking-wider text-slate-500">Affected routes</div>
               <ul className="space-y-1 font-mono text-xs text-slate-300">
-                {data.routes.map((r) => (
+                {(data.routes ?? []).map((r) => (
                   <li key={r.route}>
                     {r.route}: {r.errors.toLocaleString('en-US')}/{r.requests.toLocaleString('en-US')} ({pct(r.error_rate, 2)})
                   </li>
@@ -44,11 +44,11 @@ export function BlastRadius({ data, isMock }: { data: BlastRadiusData | null | u
               </ul>
             </div>
           )}
-          {data.not_affected.length > 0 && (
+          {(data.not_affected ?? []).length > 0 && (
             <div className="border-t border-slate-800 pt-2">
               <div className="mb-1 text-xs font-semibold uppercase tracking-wider text-slate-500">Not affected</div>
               <ul className="space-y-1 text-xs text-slate-400">
-                {data.not_affected.map((n) => (
+                {(data.not_affected ?? []).map((n) => (
                   <li key={n.service}>
                     <span className="font-mono text-slate-300">{n.service}</span>: {n.reason}
                   </li>
