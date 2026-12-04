@@ -1,5 +1,5 @@
 import { useEffect, useRef, type ReactNode } from 'react'
-import { stepOf } from '../../lib/guided'
+import { stepOf, verificationState } from '../../lib/guided'
 import type { HistoryEvent, IncidentDetail } from '../../types'
 import { Card } from '../ui/Card'
 import { AttributionCard } from '../incidents/AttributionCard'
@@ -31,6 +31,8 @@ interface Props {
 
 export function GuidedView({ incident: i, events, onUpdated }: Props) {
   const { index, allDone } = stepOf(i)
+  const vk = verificationState(i, events).kind
+  const concern = (vk === 'not_recovered' && i.status === 'PLANNING') || (vk === 'inconclusive' && i.status === 'VERIFYING')
   const top = useRef<HTMLDivElement>(null)
   const prev = useRef(i.status)
 
@@ -52,7 +54,7 @@ export function GuidedView({ incident: i, events, onUpdated }: Props) {
         <h1 className="text-lg font-semibold text-slate-50">{i.title ?? `${i.service} (${i.dataset_id})`}</h1>
         <span className="font-mono text-xs text-slate-400" title="Incident id">{i.incident_id}</span>
       </div>
-      <Stepper index={index} allDone={allDone} warn={i.status === 'ESCALATED' || i.status === 'NEEDS_REVIEW'} />
+      <Stepper index={index} allDone={allDone} warn={concern || i.status === 'ESCALATED' || i.status === 'NEEDS_REVIEW'} />
       <StepCard incident={i} events={events} onUpdated={onUpdated} />
 
       <Details title="cause and evidence">

@@ -59,20 +59,62 @@ export function beforeReading(i: IncidentDetail): Reading {
   return { burn: uv?.burn_rate, errorRate: uv?.error_rate }
 }
 
+export type VerifyKind = 'verified' | 'not_recovered' | 'inconclusive' | 'pending'
+export type VerifyMethod = 'measured' | 'simulated' | 'none'
+
+export interface VerifyState {
+  kind: VerifyKind
+  before: Reading
+  after: Reading
+  method: VerifyMethod | null
+  reason: string | null
+}
+
+const VERIFY_TYPES = ['recovery_verified', 'verification_failed', 'verification_inconclusive']
+const key = (e: HistoryEvent) => e.seq ?? e.id
+const readRate = (o: Record<string, unknown> | undefined): Reading => ({ burn: asNum(o?.burn_rate), errorRate: asNum(o?.error_rate) })
+
 /**
- * before/after from the latest `recovery_verified` history event.
- * Its payload holds `before` and `after` ({total, errors, burn_rate, error_rate}) and `method` ("simulated" | "measured").
- * Returns null if there is no such event, so callers can fall back.
+ * What the platform's latest verification says about this attempt.
+ * Looks at the newest of recovery_verified / verification_failed / verification_inconclusive that is NEWER than the
+ * newest action_executed (a verification belongs to one attempt). Payload: status RECOVERED | NOT_RECOVERED |
+ * INSUFFICIENT_DATA, method measured | simulated, before/after {error_rate, burn_rate}. Falls back to the incident's
+ * verification record when there is no verification event at all (older backends, human-only verification).
  */
-export function beforeAfterFromEvents(events: HistoryEvent[]): { before: Reading; after: Reading; simulated: boolean } | null {
-  const hits = events.filter((e) => e.type === 'recovery_verified')
-  if (hits.length === 0) return null
-  const latest = hits.reduce((a, b) => ((b.seq ?? b.id) >= (a.seq ?? a.id) ? b : a))
-  const pl = asObj(latest.payload)
-  const before = asObj(pl?.before) ?? asObj(latest.before)
-  const after = asObj(pl?.after) ?? asObj(latest.after)
-  if (!before && !after) return null
-  const rd = (o: Record<string, unknown> | undefined): Reading => ({ burn: asNum(o?.burn_rate), errorRate: asNum(o?.error_rate) })
-  const method = pl?.method ?? asObj(latest.after)?.method
-  return { before: rd(before), after: rd(after), simulated: method === 'simulated' }
+export function verificationState(i: IncidentDetail, events: HistoryEvent[]): VerifyState {
+  const list = events.length ? events : i.history
+  const executed = list.filter((e) => e.type === 'action_executed').reduce<number>((m, e) => Math.max(m, key(e)), -1)
+  const all = list.filter((e) => VERIFY_TYPES.includes(e.type))
+  const latest = all.filter((e) => key(e) > executed).reduce<HistoryEvent | null>((a, e) => (a === null || key(e) >= key(a) ? e : a), null)
+  // numbers for a closed incident come from the last recovery_verified, even if later events exist
+  const lastOk = all.filter((e) => e.type === 'recovery_verified').reduce<HistoryEvent | null>((a, e) => (a === null || key(e) >= key(a) ? e : a), null)
+  const source = i.status === 'RESOLVED' ? (lastOk ?? latest) : latest
+
+  if (source) {
+    const pl = asObj(source.payload)
+    const status = typeof pl?.status === 'string' ? pl.status : null
+    let kind: VerifyKind
+    if (status === 'NOT_RECOVERED' || source.type === 'verification_failed' || pl?.recovered === false) kind = 'not_recovered'
+    else if (status === 'INSUFFICIENT_DATA' || source.type === 'verification_inconclusive') kind = 'inconclusive'
+    else kind = 'verified'
+    const m = pl?.method
+    const before = readRate(asObj(pl?.before) ?? asObj(source.before))
+    return {
+      kind,
+      before: before.burn === undefined && before.errorRate === undefined ? beforeReading(i) : before,
+      after: readRate(asObj(pl?.after) ?? asObj(source.after)),
+      method: m === 'measured' || m === 'simulated' || m === 'none' ? m : null,
+      reason: typeof pl?.reason === 'string' ? pl.reason : null,
+    }
+  }
+  if (all.length === 0 && i.verification?.recovered) {
+    return { kind: 'verified', before: beforeReading(i), after: readReading(i.verification.indicator), method: isSimulated(i.verification.indicator) ? 'simulated' : null, reason: i.verification.reason }
+  }
+  return { kind: 'pending', before: beforeReading(i), after: {}, method: null, reason: null }
+}
+
+/** True when the incident is RESOLVED, or VERIFYING with a recovered verification for the current attempt. */
+export function isVerified(i: IncidentDetail, events: HistoryEvent[]): boolean {
+  if (i.status === 'RESOLVED') return true
+  return i.status === 'VERIFYING' && verificationState(i, events).kind === 'verified'
 }

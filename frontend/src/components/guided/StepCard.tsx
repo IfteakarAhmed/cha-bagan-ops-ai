@@ -1,7 +1,8 @@
 import { useState, type ReactNode } from 'react'
 import { api, getRole, toErrorInfo, type ErrorInfo } from '../../api'
 import { explainGuard } from '../../lib/guards'
-import { beforeAfterFromEvents, beforeReading, isSimulated, latestPlan, nextAction, readReading } from '../../lib/guided'
+import { latestPlan, nextAction, verificationState } from '../../lib/guided'
+import { useCooldown } from '../../hooks/useCooldown'
 import { roleBlock } from '../../lib/perms'
 import type { HistoryEvent, IncidentDetail } from '../../types'
 import { ErrorNote } from '../ui/ErrorNote'
@@ -16,8 +17,9 @@ interface Props {
 
 interface Plan {
   title: string
+  tone?: 'ok' | 'warn'
   body: ReactNode
-  primary?: { label: string; busyLabel: string; perm: string; blockedReason?: string | null; run: () => Promise<unknown>; done: string }
+  primary?: { cooldown?: boolean; label: string; busyLabel: string; perm: string; blockedReason?: string | null; run: () => Promise<unknown>; done: string }
   secondary?: { label: string; perm: string; run: () => Promise<unknown>; done: string }
   waiting?: string
 }
@@ -36,7 +38,8 @@ export function StepCard({ incident: i, events, onUpdated }: Props) {
   const blastCount = i.blast_radius?.services.length
   const chosen = plan?.actions[0]
   const fix = chosen ? `${chosen.action.replace(/[_-]/g, ' ')} on ${chosen.target}` : 'the recommended fix'
-  const verified = i.verification?.recovered === true
+  const vs = verificationState(i, events)
+  const verifyCooldown = useCooldown(3000)
 
   const cause = attr?.object
     ? `${attr.object.kind} ${attr.object.name}${field ? `: ${field.field} changed from ${field.previous_value ?? '?'} to ${field.current_value ?? '?'}` : ''}`
@@ -70,7 +73,21 @@ export function StepCard({ incident: i, events, onUpdated }: Props) {
       }
       break
     case 'PLANNING':
-      p = plan
+      p = vs.kind === 'not_recovered'
+        ? {
+            title: 'The fix did not work',
+            tone: 'warn',
+            body: (
+              <>
+                <p><b>{i.service}</b> has not recovered after {fix}. It is not fixed.</p>
+                {vs.reason && <p className="text-slate-300">Why: {vs.reason}.</p>}
+                <p>Suggested next step: hand this to a human. The same fix will not be proposed again.</p>
+              </>
+            ),
+            primary: { label: 'Escalate to a human', busyLabel: 'Escalating…', perm: 'escalate', done: 'Escalated to a human', run: escalate.run },
+            secondary: { label: 'Try another plan', perm: 'plan', done: 'Plan proposed', run: () => api.proposePlan(id, {}) },
+          }
+        : plan
         ? {
             title: 'A fix is ready to run',
             body: (
@@ -127,18 +144,34 @@ export function StepCard({ incident: i, events, onUpdated }: Props) {
           }
       break
     case 'VERIFYING':
-      p = verified
-        ? {
-            title: 'Recovery confirmed',
-            body: <p><b>{i.service}</b> has recovered{i.verification?.reason ? `: ${i.verification.reason}` : ''}. Close the incident to finish.</p>,
-            primary: { label: 'Close incident', busyLabel: 'Closing…', perm: 'close', done: 'Incident closed', run: () => api.close(id, { recovery: i.verification?.reason || 'Verified recovery; closing incident' }) },
-          }
-        : {
-            title: 'The fix is applied. Did it work?',
-            body: <p>Check that <b>{i.service}</b> has recovered, then confirm. If it has not, escalate to a human.</p>,
-            primary: { label: 'Verify recovery', busyLabel: 'Verifying…', perm: 'verify', done: 'Recovery verified', run: () => api.verify(id, { recovered: true, reason: 'Indicator recovered within objective' }) },
-            secondary: escalate,
-          }
+      p =
+        vs.kind === 'verified'
+          ? {
+              title: 'Fixed and verified',
+              tone: 'ok',
+              body: <p><b>{i.service}</b> has recovered{vs.reason ? `: ${vs.reason}` : ''}. Close the incident to finish.</p>,
+              primary: { label: 'Close incident', busyLabel: 'Closing…', perm: 'close', done: 'Incident closed', run: () => api.close(id, { recovery: vs.reason || 'Verified recovery; closing incident' }) },
+            }
+          : vs.kind === 'inconclusive'
+            ? {
+                title: 'Not enough data to confirm the fix',
+                tone: 'warn',
+                body: (
+                  <>
+                    <p>The fix was applied, but <b>{i.service}</b> cannot be called fixed yet.</p>
+                    {vs.reason && <p className="text-slate-300">Why: {vs.reason}.</p>}
+                    <p>Check again in a moment, or hand this to a human if it stays unclear.</p>
+                  </>
+                ),
+                primary: { cooldown: true, label: 'Check again', busyLabel: 'Checking…', perm: 'verify', done: 'Recovery re-checked', run: () => api.verify(id, {}) },
+                secondary: escalate,
+              }
+            : {
+                title: 'The fix is applied. Did it work?',
+                body: <p>The platform re-checks <b>{i.service}</b> after a fix. This page refreshes itself; you can also check now.</p>,
+                primary: { cooldown: true, label: 'Verify recovery', busyLabel: 'Verifying…', perm: 'verify', done: 'Recovery check requested', run: () => api.verify(id, {}) },
+                secondary: escalate,
+              }
       break
     case 'ESCALATED':
       p = {
@@ -179,23 +212,27 @@ export function StepCard({ incident: i, events, onUpdated }: Props) {
 
   const pb = p.primary ? (roleBlock(role, p.primary.perm) ?? p.primary.blockedReason ?? null) : null
   const sb = p.secondary ? roleBlock(role, p.secondary.perm) : null
-  // Prefer the latest recovery_verified event; fall back to the incident indicator + verification record.
-  const fromEvent = beforeAfterFromEvents(events.length ? events : i.history)
-  const ba = fromEvent ?? {
-    before: beforeReading(i),
-    after: readReading(i.verification?.indicator),
-    simulated: isSimulated(i.verification?.indicator),
-  }
-  const showBeforeAfter = (i.status === 'VERIFYING' && verified) || i.status === 'RESOLVED'
+  const showBeforeAfter = ((i.status === 'VERIFYING' || i.status === 'RESOLVED') && vs.kind === 'verified') || (i.status === 'PLANNING' && vs.kind === 'not_recovered')
 
   return (
-    <section className="rounded-2xl border border-sky-400/35 bg-slate-900/70 p-6 shadow-[0_0_40px_-18px_rgba(56,189,248,0.6)] backdrop-blur-xl">
-      <h2 className="text-2xl font-semibold text-slate-50">{p.title}</h2>
+    <section
+      className={`rounded-2xl border bg-slate-900/70 p-6 backdrop-blur-xl ${
+        p.tone === 'ok'
+          ? 'border-emerald-400/50 shadow-[0_0_40px_-18px_rgba(52,211,153,0.7)]'
+          : p.tone === 'warn'
+            ? 'border-amber-400/50 shadow-[0_0_40px_-18px_rgba(251,191,36,0.6)]'
+            : 'border-sky-400/35 shadow-[0_0_40px_-18px_rgba(56,189,248,0.6)]'
+      }`}
+    >
+      <h2 className={`text-2xl font-semibold ${p.tone === 'ok' ? 'text-emerald-200' : p.tone === 'warn' ? 'text-amber-200' : 'text-slate-50'}`}>
+        {p.tone === 'ok' ? '✓ ' : p.tone === 'warn' ? '⚠ ' : ''}
+        {p.title}
+      </h2>
       <div className="mt-3 space-y-1.5 text-base leading-relaxed text-slate-200">{p.body}</div>
 
       {showBeforeAfter && (
         <div className="mt-5">
-          <BeforeAfter before={ba.before} after={ba.after} simulated={ba.simulated} />
+          <BeforeAfter before={vs.before} after={vs.after} method={vs.method} ok={vs.kind === 'verified'} />
         </div>
       )}
 
@@ -203,10 +240,14 @@ export function StepCard({ incident: i, events, onUpdated }: Props) {
         {p.primary && (
           <button
             type="button"
-            disabled={busy || pb !== null}
-            title={pb ?? p.primary.label}
-            onClick={() => p.primary && void run(p.primary.done, p.primary.run)}
-            className="rounded-xl border border-sky-300/60 bg-sky-500 px-8 py-4 text-lg font-semibold text-white shadow-[0_10px_30px_-8px_rgba(14,165,233,0.9)] ring-2 ring-sky-300/40 transition-all hover:bg-sky-400 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40 disabled:shadow-none"
+            disabled={busy || pb !== null || (p.primary.cooldown === true && verifyCooldown.cooling)}
+            title={pb ?? (p.primary.cooldown && verifyCooldown.cooling ? 'Just requested, wait a few seconds' : p.primary.label)}
+            onClick={() => {
+              if (!p.primary) return
+              if (p.primary.cooldown) verifyCooldown.start()
+              void run(p.primary.done, p.primary.run)
+            }}
+            className={`rounded-xl border px-8 py-4 text-lg font-semibold text-white ring-2 transition-all active:scale-[0.98] ${p.tone === 'ok' ? 'border-emerald-300/60 bg-emerald-600 ring-emerald-300/40 shadow-[0_10px_30px_-8px_rgba(16,185,129,0.8)] hover:bg-emerald-500' : p.tone === 'warn' ? 'border-amber-300/60 bg-amber-600 ring-amber-300/40 shadow-[0_10px_30px_-8px_rgba(245,158,11,0.8)] hover:bg-amber-500' : 'border-sky-300/60 bg-sky-500 ring-sky-300/40 shadow-[0_10px_30px_-8px_rgba(14,165,233,0.9)] hover:bg-sky-400'} disabled:cursor-not-allowed disabled:opacity-40 disabled:shadow-none`}
           >
             {busy ? p.primary.busyLabel : p.primary.label}
           </button>

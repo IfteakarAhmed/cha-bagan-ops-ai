@@ -606,7 +606,8 @@ export interface ExecuteActionPayload {
   idempotency_key: string
 }
 export interface VerificationPayload {
-  recovered: boolean
+  /** Optional claim; the platform's own measurement decides. */
+  recovered?: boolean
   reason?: string
   indicator?: Record<string, unknown>
 }

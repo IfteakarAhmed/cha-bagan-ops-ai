@@ -14,7 +14,6 @@ import type {
   ScenarioFile,
   SloConfig,
   SloPatch,
-  VerificationPayload,
 } from '../types'
 import { PERMS } from '../lib/perms'
 import { compute } from './compute'
@@ -58,12 +57,51 @@ function event(entity: string, type: string, actor: string, role: string, note: 
   return ev
 }
 
-function transition(inc: IncidentDetail, to: string, req: Req, reason: string) {
+function transition(inc: IncidentDetail, to: string, req: { actor: string; role: string }, reason: string) {
   const from = inc.status
   inc.status = to
   inc.updated_at = new Date().toISOString()
   event(inc.incident_id, 'status_changed', req.actor, req.role, `${from} -> ${to}: ${reason}`, inc.updated_at, { before: from, after: to })
   return { from, to }
+}
+
+// Mock stand-in for the backend VerificationService: the platform re-measures, the caller's opinion never decides.
+// Mock-only demo profile per scenario letter: what each successive verification attempt finds.
+type VStatus = 'RECOVERED' | 'NOT_RECOVERED' | 'INSUFFICIENT_DATA'
+const MOCK_VERIFY: Record<string, { method: 'measured' | 'simulated'; attempts: VStatus[] }> = {
+  A: { method: 'simulated', attempts: ['RECOVERED'] },
+  B: { method: 'measured', attempts: ['RECOVERED'] },
+  F: { method: 'measured', attempts: ['INSUFFICIENT_DATA', 'RECOVERED'] },
+  G: { method: 'measured', attempts: ['NOT_RECOVERED'] },
+}
+const verifyAttempts = new Map<string, number>()
+
+function measure(inc: IncidentDetail, trigger: 'auto' | 'manual') {
+  const actor = { actor: 'ops-verifier', role: 'platform' }
+  const prof = MOCK_VERIFY[inc.scenario ?? ''] ?? { method: 'measured' as const, attempts: ['RECOVERED' as VStatus] }
+  const n = verifyAttempts.get(inc.incident_id) ?? 0
+  verifyAttempts.set(inc.incident_id, n + 1)
+  const status = prof.attempts[Math.min(n, prof.attempts.length - 1)]
+  const sli = inc.indicator?.services?.find((x) => x.service === inc.service && x.indicator)?.indicator ?? inc.indicator?.services?.find((x) => x.indicator)?.indicator
+  const b = sli?.user_visible
+  const budget = 1 - (sli?.objective ?? 0.999)
+  const rate = (er: number) => ({ errors: Math.round(er * (b?.total ?? 0)), total: b?.total ?? 0, error_rate: er, burn_rate: er / budget })
+  const before = b ? { errors: b.errors, total: b.total, error_rate: b.error_rate, burn_rate: b.burn_rate } : null
+  const after = status === 'INSUFFICIENT_DATA' ? null : rate(status === 'RECOVERED' ? 0.0002 : (b?.error_rate ?? 0.1) * 0.8)
+  const reason =
+    status === 'RECOVERED'
+      ? 'burn rate fell below the recovery threshold'
+      : status === 'NOT_RECOVERED'
+        ? 'the error rate is still above the objective after the change'
+        : 'not enough requests since the change to decide'
+  const payload = { status, method: prof.method, before, after, threshold_burn_below: 1, reason, trigger, recovered: status === 'RECOVERED' }
+  const type = status === 'RECOVERED' ? 'recovery_verified' : status === 'NOT_RECOVERED' ? 'verification_failed' : 'verification_inconclusive'
+  const note =
+    status === 'RECOVERED' ? `recovery verified (${prof.method}): ${reason}; closure by a human is next` : status === 'NOT_RECOVERED' ? `indicator did not recover (${prof.method}): ${reason}; back to PLANNING` : `verification inconclusive: ${reason}`
+  inc.verification = status === 'RECOVERED' ? { recovered: true, reason, indicator: { ...payload }, incident_id: inc.incident_id } : null
+  const ev = event(inc.incident_id, type, actor.actor, actor.role, note, new Date().toISOString(), { payload })
+  const transitions = status === 'NOT_RECOVERED' ? [transition(inc, 'PLANNING', actor, reason)] : []
+  return { ev, transitions, status }
 }
 
 function pipeline(ds: MockDataset) {
@@ -365,18 +403,15 @@ async function route(req: Req): Promise<unknown> {
       act.executed = true
       const ev = event(inc.incident_id, 'action_executed', req.actor, req.role, `executed ${act.action} on ${act.target}`)
       const tr = transition(inc, 'VERIFYING', req, 'all actions executed')
+      measure(inc, 'auto') // the worker verifies right after an execution
       return { incident_id: inc.incident_id, status: inc.status, event: ev, transitions: [tr], replayed: false }
     }
 
     if (method === 'POST' && seg[2] === 'verification') {
       requirePerm(req, 'verify')
       if (inc.status !== 'VERIFYING') invalidTransition(inc, 'VERIFY')
-      const p = body as VerificationPayload
-      if (!p.recovered && !p.reason?.trim()) throw new ApiError(400, { error: 'INVALID_INPUT', message: 'reason is required when recovered=false', detail: { field: 'reason' } })
-      inc.verification = { recovered: p.recovered, reason: p.reason ?? null, indicator: p.indicator ?? null, incident_id: inc.incident_id }
-      const ev = event(inc.incident_id, p.recovered ? 'recovery_verified' : 'verification_failed', req.actor, req.role, p.reason || (p.recovered ? 'indicator recovered' : 'not recovered'))
-      const transitions = p.recovered ? [] : [transition(inc, 'PLANNING', req, p.reason ?? 'not recovered')]
-      return { incident_id: inc.incident_id, status: inc.status, event: ev, transitions, recovered: p.recovered }
+      const m = measure(inc, 'manual') // the body's `recovered` is only a claim; the measurement decides
+      return { incident_id: inc.incident_id, status: inc.status, event: m.ev, transitions: m.transitions, recovered: m.status === 'RECOVERED' }
     }
 
     if (method === 'POST' && seg[2] === 'closure') {

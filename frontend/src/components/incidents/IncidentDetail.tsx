@@ -69,7 +69,7 @@ export function IncidentDetail({ id }: { id: string }) {
   return (
     <div className="space-y-4">
       {toggle}
-      <NextStepBanner incident={i} />
+      <NextStepBanner incident={i} events={events} />
 
       <Card>
         <div className="flex flex-wrap items-center gap-2">
@@ -95,7 +95,7 @@ export function IncidentDetail({ id }: { id: string }) {
 
       <PlanPanel incident={i} onUpdated={refreshAll} />
 
-      <LifecycleActions incident={i} onUpdated={refreshAll} />
+      <LifecycleActions incident={i} events={events} onUpdated={refreshAll} />
 
       {sli?.indicator ? (
         <IndicatorPanel r={sli.indicator} reading={i.indicator?.reading ?? ''} />

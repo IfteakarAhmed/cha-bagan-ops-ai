@@ -1,15 +1,18 @@
 import { useState } from 'react'
 import { api, getRole, toErrorInfo, type ErrorInfo } from '../../api'
 import { roleBlock } from '../../lib/perms'
-import { HUMAN_SEVERITIES, type IncidentDetail } from '../../types'
+import { HUMAN_SEVERITIES, type HistoryEvent, type IncidentDetail } from '../../types'
 import { Badge } from '../ui/Badge'
 import { Card } from '../ui/Card'
 import { ErrorNote } from '../ui/ErrorNote'
 import { useToast } from '../ui/Toast'
+import { useCooldown } from '../../hooks/useCooldown'
+import { isVerified } from '../../lib/guided'
 import { effectiveStep } from './NextStepBanner'
 
 interface Props {
   incident: IncidentDetail
+  events: HistoryEvent[]
   onUpdated: () => void
 }
 
@@ -56,8 +59,9 @@ function ActionBtn({
   )
 }
 
-export function LifecycleActions({ incident, onUpdated }: Props) {
+export function LifecycleActions({ incident, events, onUpdated }: Props) {
   const toast = useToast()
+  const verifyCooldown = useCooldown(3000)
   const [busy, setBusy] = useState(false)
   const [reason, setReason] = useState('')
   const [budgetPct, setBudgetPct] = useState('')
@@ -66,7 +70,7 @@ export function LifecycleActions({ incident, onUpdated }: Props) {
   const [error, setError] = useState<ErrorInfo | null>(null)
 
   const st = incident.status
-  const step = effectiveStep(incident)
+  const step = effectiveStep(incident, events)
   const role = getRole()
   const id = incident.incident_id
   const latestPlan = incident.plans[incident.plans.length - 1] ?? null
@@ -89,8 +93,8 @@ export function LifecycleActions({ incident, onUpdated }: Props) {
     approve: roleBlock(role, 'approve') ?? noPlan,
     reject: roleBlock(role, 'approve') ?? noPlan,
     execute: roleBlock(role, 'execute') ?? noAction,
-    verify: roleBlock(role, 'verify'),
-    close: roleBlock(role, 'close') ?? (incident.verification?.recovered ? null : 'Verify the recovery first'),
+    verify: roleBlock(role, 'verify') ?? (verifyCooldown.cooling ? 'Just requested, wait a few seconds' : null),
+    close: roleBlock(role, 'close') ?? (isVerified(incident, events) ? null : 'Close needs a verified recovery. Verify first'),
     escalate: roleBlock(role, 'escalate'),
     resume: roleBlock(role, 'resume'),
     reopen: roleBlock(role, 'reopen'),
@@ -186,7 +190,7 @@ export function LifecycleActions({ incident, onUpdated }: Props) {
                   }),
                 ),
               )}
-              {btn('verify', 'Verify recovery', 'good', () => void run('Verification', () => api.verify(id, { recovered: true, reason: noteOr('Indicator recovered within objective') })))}
+              {btn('verify', 'Verify recovery', 'good', () => { verifyCooldown.start(); void run('Verification', () => api.verify(id, reason.trim() ? { reason: reason.trim() } : {})) })}
               {btn('close', 'Close incident', 'good', () => void run('Closure', () => api.close(id, { recovery: noteOr('Verified recovery; closing incident'), ...(budgetPct.trim() !== '' && Number.isFinite(Number(budgetPct)) ? { budget_consumed_percent: Number(budgetPct) } : {}) })))}
               {btn('escalate', 'Escalate to a human', 'warn', () => void run('Escalation', () => api.escalate(id, { reason: noteOr('Escalated for human handling') })))}
               {btn('resume', 'Resume planning', 'info', () => void run('Resume', () => api.resume(id, { reason: noteOr('Human resumed remediation planning') })))}

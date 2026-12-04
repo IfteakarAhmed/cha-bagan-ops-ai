@@ -1,4 +1,5 @@
-import type { IncidentDetail } from '../../types'
+import { isVerified } from '../../lib/guided'
+import type { HistoryEvent, IncidentDetail } from '../../types'
 
 const STEPS: Record<string, string> = {
   ATTRIBUTED: 'Review the cause, then click Propose plan',
@@ -16,12 +17,12 @@ const STEPS: Record<string, string> = {
 }
 
 /** The step to take next, as a status string (VERIFYING with a passed verification counts as VERIFIED). */
-export function effectiveStep(i: IncidentDetail): string {
-  return i.status === 'VERIFYING' && i.verification?.recovered ? 'VERIFIED' : i.status
+export function effectiveStep(i: IncidentDetail, events: HistoryEvent[]): string {
+  return i.status === 'VERIFYING' && isVerified(i, events) ? 'VERIFIED' : i.status
 }
 
-export function NextStepBanner({ incident }: { incident: IncidentDetail }) {
-  const step = effectiveStep(incident)
+export function NextStepBanner({ incident, events }: { incident: IncidentDetail; events: HistoryEvent[] }) {
+  const step = effectiveStep(incident, events)
   let text = STEPS[step] ?? `Status: ${step}`
   const waiting = incident.status === 'EXECUTING'
   const unexecuted = incident.plans[incident.plans.length - 1]?.actions.some((a) => !a.executed)
