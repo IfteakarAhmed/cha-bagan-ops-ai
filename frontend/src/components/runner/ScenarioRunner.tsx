@@ -19,7 +19,10 @@ export function ScenarioRunner({ onOpenIncident }: { onOpenIncident: (id: string
   const [result, setResult] = useState<ReplayResult | null>(null)
   const [error, setError] = useState<ErrorInfo | null>(null)
 
-  const scenarios = list.data?.scenarios ?? []
+  // A..R order; fixtures without a scenario letter go last.
+  const scenarios = [...(list.data?.scenarios ?? [])].sort(
+    (a, b) => (a.scenario ?? '\uffff').localeCompare(b.scenario ?? '\uffff') || a.path.localeCompare(b.path),
+  )
   const current = scenarios.find((s) => s.path === selected) ?? null
 
   // Replay the fixture, then open its incident (GET /scenarios/{dataset}/attribution) and jump to the Incidents tab.
@@ -66,11 +69,19 @@ export function ScenarioRunner({ onOpenIncident }: { onOpenIncident: (id: string
         {list.data && scenarios.length === 0 && (
           <p className="text-sm text-slate-400">No fixture files found yet. Check that the API can see its fixtures folder, then reload this page.</p>
         )}
+        <details className="group">
+          <summary className="cursor-pointer select-none list-none text-sm font-medium text-slate-300 hover:text-slate-50">
+            <span className="mr-2 inline-block text-slate-500 transition-transform group-open:rotate-90">▸</span>
+            More scenarios ({scenarios.length})
+          </summary>
+          <div className="mt-3">
         <ul className="space-y-2">
           {scenarios.map((s) => (
             <ScenarioRow key={s.path} s={s} selected={s.path === selected} busy={busy?.path === s.path ? busy.phase : false} onSelect={() => setSelected(s.path)} onReplay={() => void replay(s.path)} />
           ))}
         </ul>
+          </div>
+        </details>
       </Card>
       <Card
         title={current ? `Pipeline · ${current.title ?? current.path}` : 'Pipeline'}

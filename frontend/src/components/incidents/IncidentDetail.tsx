@@ -1,4 +1,6 @@
+import { useState } from 'react'
 import { api } from '../../api'
+import { GuidedView } from '../guided/GuidedView'
 import { usePoll } from '../../hooks/usePoll'
 import { bst } from '../../lib/time'
 import { Card } from '../ui/Card'
@@ -12,7 +14,14 @@ import { NextStepBanner } from './NextStepBanner'
 import { SeverityPill, StatusPill } from './Pills'
 import { PlanPanel } from './PlanPanel'
 
+const VIEW_KEY = 'incidentView'
+
 export function IncidentDetail({ id }: { id: string }) {
+  const [view, setViewState] = useState<'guided' | 'expert'>(() => (localStorage.getItem(VIEW_KEY) === 'expert' ? 'expert' : 'guided'))
+  const setView = (v: 'guided' | 'expert') => {
+    localStorage.setItem(VIEW_KEY, v)
+    setViewState(v)
+  }
   const inc = usePoll(() => api.incident(id), `inc:${id}`)
   const timeline = usePoll(() => api.timeline(id), `tl:${id}`)
 
@@ -29,8 +38,37 @@ export function IncidentDetail({ id }: { id: string }) {
     timeline.refresh()
   }
 
+  const toggle = (
+    <div className="flex justify-end">
+      <div className="inline-flex overflow-hidden rounded-lg border border-white/15 text-xs" role="group" aria-label="View">
+        {(['guided', 'expert'] as const).map((v) => (
+          <button
+            key={v}
+            type="button"
+            onClick={() => setView(v)}
+            aria-pressed={view === v}
+            className={`px-3 py-1.5 font-medium ${view === v ? 'bg-sky-600 text-white' : 'bg-white/[0.04] text-slate-300 hover:bg-white/10'}`}
+          >
+            {v === 'guided' ? 'Guided view' : 'Expert view'}
+          </button>
+        ))}
+      </div>
+    </div>
+  )
+
+  if (view === 'guided') {
+    return (
+      <div className="space-y-3">
+        {toggle}
+        <ErrorNote error={inc.error ?? timeline.error} />
+        <GuidedView incident={i} events={events} onUpdated={refreshAll} />
+      </div>
+    )
+  }
+
   return (
     <div className="space-y-4">
+      {toggle}
       <NextStepBanner incident={i} />
 
       <Card>
