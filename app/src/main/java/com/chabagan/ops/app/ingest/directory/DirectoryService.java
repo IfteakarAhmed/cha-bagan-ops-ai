@@ -84,7 +84,7 @@ public class DirectoryService {
         for (Object o : list(doc, "objects")) {
             Map<String, Object> m = (Map<String, Object>) o;
             objects.add(new Directory.DirObject(required(m, "kind", "objects"), required(m, "name", "objects"),
-                    required(m, "repository", "objects"), required(m, "path", "objects")));
+                    required(m, "repository", "objects"), required(m, "path", "objects"), str(m.get("applies_to"))));
         }
         this.current = Directory.of(services, objects);
         this.loadedModified = modified;

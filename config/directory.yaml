@@ -15,6 +15,8 @@ services:
 
 # A revision or change event is "known" when repository + path name a listed object (and, if it states a
 # kind and name, they match too).
+# applies_to (optional) is an override for attribution only: the workload an object configures, used when the data
+# cannot tie the object to the failing workload by exact name. Attribution never needs it when the data can.
 objects:
   - { kind: DestinationRule, name: ledger-service,         repository: infra/mesh, path: destinationrules/ledger-service.yaml }
   - { kind: DestinationRule, name: ledger-service-canary,  repository: infra/mesh, path: destinationrules/ledger-service-canary.yaml }
@@ -22,5 +24,5 @@ objects:
   - { kind: DestinationRule, name: fx-rates-cache,         repository: infra/mesh, path: destinationrules/fx-rates-cache.yaml }
   - { kind: DestinationRule, name: kyc-service,            repository: infra/mesh, path: destinationrules/kyc-service.yaml }
   - { kind: VirtualService,  name: payments-to-ledger,     repository: infra/mesh, path: virtualservices/payments-to-ledger.yaml }
-  - { kind: EnvoyFilter,     name: gateway-local-ratelimit, repository: infra/mesh, path: envoyfilters/gateway-local-ratelimit.yaml }
+  - { kind: EnvoyFilter,     name: gateway-local-ratelimit, repository: infra/mesh, path: envoyfilters/gateway-local-ratelimit.yaml, applies_to: gateway-edge }
   - { kind: Deployment,      name: notification-service,   repository: infra/services, path: deployments/notification-service.yaml }

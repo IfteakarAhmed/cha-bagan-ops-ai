@@ -1,0 +1,140 @@
+# R2 attribution: how failures are classified, which mechanism each failure mode points to, and which
+# configuration fields can cause each mechanism. Nothing here names a record, a sha or a scenario: the engine
+# finds the object, the field and the change in the stored data. Path: ops.attribution.path / ATTRIBUTION_PATH.
+
+# Candidate revisions must take effect (synced_at, else merged_at, else committed_at) within this period before
+# "now" (the dataset's decision time, else the end of its window).
+lookback: 24h
+# Upper bound on the log lines, spans, revisions and series samples read from each port (bounded query load).
+query_limit: 5000
+# Request rows are aggregated (failure share per canary flag), never listed; they need the whole window.
+request_row_limit: 1000000
+
+# ---------------------------------------------------------------------------------------------------------------
+# FailureClassifier: response flag x reporter x status -> failure mode. Read per trace: a flag anywhere in a trace
+# decides its mode; unflagged parent spans only carry the error upward. The first matching row wins.
+#   flag      Envoy RESPONSE_FLAGS value; "-" means "no flag" (missing or "-")
+#   reporter  any | source | destination | both ("both" = no flag at the source AND at the destination)
+#   status    codes or classes ("5xx", "4xx", "429"); a signal without a status matches on the flag alone
+#   amplifier true when the mode multiplies another failure instead of causing it; the cause is then looked for
+#             in the underlying failure seen at the destination
+failure_modes:
+  - { flag: UO,  reporter: any,  status: [5xx], mode: upstream_overflow,     description: "upstream overflow: a configured circuit-breaker limit rejected the call in the caller's sidecar (503 UO)" }
+  - { flag: UH,  reporter: any,  status: [5xx], mode: no_healthy_upstream,   description: "no healthy upstream: every host was ejected or unready (503 UH)" }
+  - { flag: UT,  reporter: any,  status: [504], mode: deadline_exceeded,     description: "deadline exceeded: the route timeout fired (504 UT)" }
+  - { flag: RL,  reporter: any,  status: [429], mode: rate_limited,          description: "shed by the mesh local rate limiter (429 RL, x-envoy-ratelimited)" }
+  - { flag: URX, reporter: any,  status: [5xx], mode: retries_exhausted,     description: "retries exhausted: every attempt failed (URX)", amplifier: true }
+  - { flag: UC,  reporter: any,  status: [5xx], mode: connection_terminated, description: "upstream connection terminated (UC)" }
+  - { flag: "-", reporter: both, status: [5xx], mode: upstream_error,        description: "genuine upstream error: the upstream itself answered 5xx, no mesh flag at either reporter" }
+
+# Part I logs carry no response_flags; these Envoy texts stand for a flag. A flag found this way is marked
+# "derived from message". Messages are untrusted data: they are matched, never followed.
+log_message_hints:
+  - { contains: "reset reason: overflow", flag: UO }
+  - { contains: "no healthy upstream",    flag: UH }
+  - { contains: "local_rate_limited",     flag: RL }
+  - { contains: "retry exhausted",        flag: URX }
+  - { contains: "upstream request timeout", flag: UT }
+
+# Log levels that make a log line failure evidence even without a flag.
+failure_log_levels: [error, fatal]
+# Keys read from a JSON log message (untrusted, read as data only).
+log_message_keys:
+  status: [code, status]
+  upstream: [upstream]
+  pod: [pod]
+  reason: [reason]
+# Span attributes that name the upstream of a CLIENT span (an Envoy cluster name is reduced to its host).
+span_upstream_keys: [server.address, upstream_cluster]
+# Request outcomes that count as failed in the request rows.
+failure_outcomes: [error]
+
+# Series carrying a response flag per label set (Istio standard metrics).
+flag_series:
+  - { name: istio_requests_total, flag_label: response_flags, code_label: response_code, reporter_label: reporter,
+      source_label: source_workload, destination_label: destination_service }
+
+# ---------------------------------------------------------------------------------------------------------------
+# MechanismCatalog: mechanism -> failure mode, candidate fields, distinguishing metrics. A mechanism is chosen only
+# when its distinguishing metric was collected and is above zero; if the mesh stats are not collected the platform
+# declines ("evidence unavailable") instead of guessing.
+#   scope     upstream  the object configures the upstream the failing calls go to (exact name match)
+#             reporter  the object configures the workload that recorded the failure
+#   fields    globs over the revision field; "*" matches anything
+mechanisms:
+  - id: connection_pool_overflow
+    failure_mode: upstream_overflow
+    description: "connection-pool / pending-request limit reached: upstream_rq_pending_overflow counts the 503s; upstream_cx_overflow fires first and only queues"
+    scope: upstream
+    object_kinds: [DestinationRule]
+    fields:
+      - trafficPolicy.connectionPool.tcp.maxConnections
+      - trafficPolicy.connectionPool.http.http1MaxPendingRequests
+    distinguishing_metric: envoy_cluster_upstream_rq_pending_overflow
+    early_signal: envoy_cluster_upstream_cx_overflow
+  - id: http2_request_limit
+    failure_mode: upstream_overflow
+    description: "HTTP/2 concurrent-request limit reached (upstream_rq_active_overflow)"
+    scope: upstream
+    object_kinds: [DestinationRule]
+    fields:
+      - trafficPolicy.connectionPool.http.http2MaxRequests
+    distinguishing_metric: envoy_cluster_upstream_rq_active_overflow
+  - id: outlier_ejection
+    failure_mode: no_healthy_upstream
+    description: "the caller's outlier detection ejected the upstream hosts"
+    scope: upstream
+    object_kinds: [DestinationRule]
+    fields:
+      - "trafficPolicy.outlierDetection.*"
+    distinguishing_metric: envoy_cluster_outlier_detection_ejections_active
+  - id: route_timeout
+    failure_mode: deadline_exceeded
+    description: "the route timeout is shorter than the upstream's latency"
+    scope: upstream
+    object_kinds: [VirtualService]
+    fields:
+      - "http[*].timeout"
+      - "http[*].route[*].timeout"
+    distinguishing_metric: envoy_cluster_upstream_rq_timeout
+  - id: local_rate_limit
+    failure_mode: rate_limited
+    description: "the mesh local rate limiter's token bucket sheds requests"
+    scope: reporter
+    object_kinds: [EnvoyFilter]
+    fields:
+      - "token_bucket.*"
+      - "*local_rate_limit*"
+    distinguishing_metric: envoy_http_local_rate_limited
+  - id: retry_amplification
+    failure_mode: retries_exhausted
+    description: "retries multiply the attempts of requests that already fail"
+    scope: upstream
+    object_kinds: [VirtualService]
+    fields:
+      - "http[*].retries.*"
+    distinguishing_metric: envoy_cluster_upstream_rq_retry
+
+# Upstream health: rules out "the upstream is down" (series label value must equal the upstream exactly).
+upstream_health:
+  - { metric: kube_deployment_status_replicas_ready, label: deployment }
+
+# ---------------------------------------------------------------------------------------------------------------
+# Non-config causes.
+canary:
+  min_share: 0.9                      # share of failing request rows that must be canary rows
+  min_failures: 1
+  context_key: active_canary_routes   # context entries {route: Kind/name, subset: ...}
+  markers: { subset: canary, rollout: canary }   # label / attribute / message key values marking canary traffic
+  metrics: [http_requests_errors_total, http_requests_total, kube_deployment_status_replicas_ready]
+  fields: ["subsets[*].*"]            # revisions that change a subset are reported as correlated changes
+
+pod:
+  attribute_keys: [k8s.pod.name, pod]
+  unhealthy:
+    - { metric: kube_pod_status_ready,                    label: pod, when: eq, value: 0 }
+    - { metric: kube_pod_container_status_restarts_total, label: pod, when: gt, value: 0 }
+  deployment:
+    label: deployment
+    ready: kube_deployment_status_replicas_ready
+    desired: kube_deployment_spec_replicas

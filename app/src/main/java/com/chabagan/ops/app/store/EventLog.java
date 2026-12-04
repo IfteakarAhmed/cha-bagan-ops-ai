@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.List;
 import java.util.Optional;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -61,6 +62,11 @@ public class EventLog {
     public Optional<Stored> latest(String streamId, String type) {
         return jdbc.query("SELECT " + COLUMNS + " FROM events WHERE stream_id = ? AND type = ? ORDER BY id DESC LIMIT 1",
                 this::row, streamId, type).stream().findFirst();
+    }
+
+    /** Every event of one stream, oldest first. */
+    public List<Stored> stream(String streamId) {
+        return jdbc.query("SELECT " + COLUMNS + " FROM events WHERE stream_id = ? ORDER BY seq", this::row, streamId);
     }
 
     /** The newest event of a type across all streams. */
