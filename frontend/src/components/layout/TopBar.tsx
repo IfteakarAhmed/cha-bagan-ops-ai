@@ -1,5 +1,7 @@
 import { api, API_BASE, USE_MOCKS } from '../../api'
 import { usePoll } from '../../hooks/usePoll'
+import { useAgent } from '../agent/AgentContext'
+import { agentBadge } from '../../lib/agent'
 import { ROLES, type LongWindowAssumption, type Role } from '../../types'
 import { Badge } from '../ui/Badge'
 import { StatusDot, type DotState } from '../ui/StatusDot'
@@ -18,13 +20,13 @@ export function TopBar({ role, onRole }: Props) {
   const ready = usePoll(api.readyz, 'readyz')
   const slo = usePoll(api.getSlo, 'slo')
   const apiState: DotState = ready.error ? 'down' : ready.data ? 'up' : 'unknown'
-  const ai = ready.data?.checks?.ai
-  const aiState: DotState = !ai ? 'unknown' : ai.toUpperCase().startsWith('UP') ? 'up' : 'down'
+  const agent = useAgent()
+  const ai = agentBadge(agent.status, agent.error)
   const a = slo.data?.long_window_assumption
   const apiDetail = ready.error ? `${ready.error.error}: ${ready.error.message}` : ready.data?.profile ?? API_BASE
 
   return (
-    <header className="sticky top-0 z-30 flex flex-wrap items-center gap-x-5 gap-y-2 border-b border-white/[0.08] bg-slate-950/75 px-6 py-3.5 shadow-[0_8px_30px_-16px_rgba(0,0,0,0.9)] backdrop-blur-2xl">
+    <header className="flex flex-wrap items-center gap-x-5 gap-y-2 border-b border-white/[0.08] bg-slate-950/75 px-6 py-3.5 shadow-[0_8px_30px_-16px_rgba(0,0,0,0.9)] backdrop-blur-2xl">
       <div>
         <div className="bg-gradient-to-r from-slate-50 via-sky-100 to-slate-200 bg-clip-text text-base font-bold tracking-[0.06em] text-transparent">
           CHA-BAGAN OPS AI
@@ -48,7 +50,7 @@ export function TopBar({ role, onRole }: Props) {
       </div>
       <div className="ml-auto flex items-center gap-5">
         <StatusDot label="API" state={apiState} detail={apiDetail} />
-        <StatusDot label="AI" state={aiState} detail={ai ?? 'not reported by /readyz'} />
+        <StatusDot label={ai.label} state={ai.state} detail={ai.detail} />
         <label className="flex items-center gap-2 text-xs font-medium text-slate-300">
           Role
           <select

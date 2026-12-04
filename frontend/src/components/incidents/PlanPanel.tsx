@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { api, getRole, toErrorInfo, type ErrorInfo } from '../../api'
-import { explainGuard } from '../../lib/guards'
+import { holdReasons } from '../../lib/guards'
 import { roleBlock } from '../../lib/perms'
 import type { GuardVerdict, IncidentDetail, PlanHold, PlanRecord, PlanRefusal, PlanVerdict } from '../../types'
 import { Badge, type Tone } from '../ui/Badge'
@@ -9,7 +9,9 @@ import { Card } from '../ui/Card'
 import { Drawer } from '../ui/Drawer'
 import { ErrorNote } from '../ui/ErrorNote'
 import { useToast } from '../ui/Toast'
+import { HoldBanner } from './HoldBanner'
 import { RefusalCard } from './RefusalCard'
+import { SafetyChain } from './SafetyChain'
 
 interface Props {
   incident: IncidentDetail
@@ -21,12 +23,6 @@ const VERDICT_META: Record<string, { tone: Tone; icon: string; glow?: boolean }>
   held_for_approval: { tone: 'warn', icon: '⏸', glow: true },
   refused_and_escalated: { tone: 'bad', icon: '⛔', glow: true },
   escalated: { tone: 'warn', icon: '▲', glow: true },
-}
-
-const OUTCOME_BADGE: Record<string, { tone: Tone; label: string; glow?: boolean }> = {
-  PASS: { tone: 'good', label: '✓ PASS' },
-  HOLD: { tone: 'warn', label: '⏸ HOLD' },
-  REFUSE: { tone: 'bad', label: '⛔ REFUSE', glow: true },
 }
 
 function derivePlanState(plan: PlanRecord) {
@@ -56,10 +52,6 @@ function derivePlanState(plan: PlanRecord) {
     else verdict = 'allowed'
   }
   return { verdict, holds, refusals }
-}
-
-function hasContent(ev: Record<string, unknown> | null | undefined) {
-  return !!ev && Object.keys(ev).length > 0
 }
 
 export function PlanPanel({ incident, onUpdated }: Props) {
@@ -132,45 +124,13 @@ export function PlanPanel({ incident, onUpdated }: Props) {
         <ErrorNote error={error} />
         <p className="text-sm text-slate-200">{plan.summary}</p>
 
+        {refusals.length === 0 && holds.length > 0 && <HoldBanner holds={holdReasons({ actions: plan.actions, holds })} approverRoles={plan.approver_roles} />}
+
         {/* Refusals (visually distinct from holds) */}
         {refusals.length > 0 && (
           <div className="space-y-3">
             {refusals.map((r, idx) => (
               <RefusalCard key={`${r.guard}:${idx}`} refusal={r} onInspect={(title, raw) => setDrawer({ title, raw })} />
-            ))}
-          </div>
-        )}
-
-        {/* Holds */}
-        {holds.length > 0 && (
-          <div className="space-y-2.5">
-            {holds.map((h) => (
-              <div key={h.action_id} className="rounded-xl border border-amber-400/50 border-l-4 border-l-amber-400 bg-amber-950/30 p-4">
-                <div className="flex flex-wrap items-center gap-2">
-                  <Badge tone="warn" glow>
-                    ⏸ HOLD
-                  </Badge>
-                  <span className="font-mono text-xs font-semibold text-amber-100">{h.action_id}</span>
-                  <span className="text-xs text-amber-200/80">held by:</span>
-                  {h.held_by.map((g) => (
-                    <span key={g} title={`Guard: ${g}`} className="rounded border border-amber-400/35 bg-amber-950/70 px-2 py-0.5 font-mono text-[11px] text-amber-200">
-                      {g}
-                    </span>
-                  ))}
-                </div>
-                <ul className="mt-2.5 space-y-1 text-sm font-medium text-amber-50">
-                  {h.held_by.map((g) => (
-                    <li key={g} title={`Guard: ${g}`}>
-                      {explainGuard(g, plan.actions.find((a) => a.action_id === h.action_id)?.blast_radius)}
-                    </li>
-                  ))}
-                </ul>
-                <ul className="mt-2 list-disc space-y-1 pl-5 text-xs text-amber-100/80">
-                  {h.reasons.map((r, idx) => (
-                    <li key={idx}>{r}</li>
-                  ))}
-                </ul>
-              </div>
             ))}
           </div>
         )}
@@ -282,57 +242,7 @@ export function PlanPanel({ incident, onUpdated }: Props) {
                 </div>
               )}
 
-              {verdicts.length > 0 && (
-                <div>
-                  <h4 className="mb-1.5 text-xs font-semibold uppercase tracking-[0.12em] text-slate-400">Safety gate</h4>
-                  <div className="overflow-x-auto rounded-lg border border-white/[0.07]">
-                    <table className="w-full text-xs">
-                      <thead className="bg-white/[0.03] text-left text-slate-400">
-                        <tr>
-                          <th className="px-3 py-1.5">Guard</th>
-                          <th className="px-3">Result</th>
-                          <th className="px-3">Reason</th>
-                          <th className="px-3 text-right">Evidence</th>
-                        </tr>
-                      </thead>
-                      <tbody className="text-slate-200">
-                        {verdicts.map((v) => {
-                          const ob = OUTCOME_BADGE[v.outcome] ?? { tone: 'neutral' as Tone, label: v.outcome }
-                          return (
-                            <tr
-                              key={v.guard}
-                              className={`border-t border-white/[0.06] ${
-                                v.outcome === 'REFUSE' ? 'bg-rose-950/30' : v.outcome === 'HOLD' ? 'bg-amber-950/20' : ''
-                              }`}
-                            >
-                              <td className="whitespace-nowrap px-3 py-2 font-mono font-medium">{v.guard}</td>
-                              <td className="whitespace-nowrap px-3">
-                                <Badge tone={ob.tone} glow={ob.glow}>
-                                  {ob.label}
-                                </Badge>
-                              </td>
-                              <td className="px-3 text-slate-300">{v.reason}</td>
-                              <td className="whitespace-nowrap px-3 text-right">
-                                {hasContent(v.evidence) ? (
-                                  <button
-                                    type="button"
-                                    onClick={() => setDrawer({ title: `Guard evidence · ${v.guard}`, raw: v.evidence })}
-                                    className="rounded border border-sky-400/35 bg-sky-950/50 px-2 py-0.5 font-mono text-[11px] text-sky-200 hover:bg-sky-900/60"
-                                  >
-                                    inspect
-                                  </button>
-                                ) : (
-                                  <span className="text-slate-500">—</span>
-                                )}
-                              </td>
-                            </tr>
-                          )
-                        })}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-              )}
+              <SafetyChain verdicts={verdicts} onInspect={(guard, evidence) => setDrawer({ title: `Guard evidence · ${guard}`, raw: evidence })} />
             </div>
           )
         })}

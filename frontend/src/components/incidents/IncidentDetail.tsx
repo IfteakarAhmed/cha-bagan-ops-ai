@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { api } from '../../api'
+import { AgentPanel } from '../agent/AgentPanel'
 import { GuidedView } from '../guided/GuidedView'
 import { usePoll } from '../../hooks/usePoll'
 import { bst } from '../../lib/time'
@@ -92,6 +93,8 @@ export function IncidentDetail({ id }: { id: string }) {
       </Card>
 
       <ErrorNote error={inc.error ?? timeline.error} />
+
+      <AgentPanel incident={i} onUpdated={refreshAll} />
 
       <PlanPanel incident={i} onUpdated={refreshAll} />
 

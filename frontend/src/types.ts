@@ -449,6 +449,8 @@ export interface Incident {
   opened_by: string | null
   updated_at: string
   closed_at: string | null
+  /** Per-incident autonomy level, when the backend reports it (agent branch). */
+  autonomy_level?: string | null
 }
 
 export interface LadderConsidered {
@@ -625,5 +627,58 @@ export interface CommandResponse {
   event?: { id: number; type: string; actor: string; role: string; at: string }
   transitions?: { from: string; to: string }[]
   replayed?: boolean
+  [key: string]: unknown
+}
+
+// ---- agent (ASSUMED CONTRACT) ----
+// The agent endpoints are not on main yet: GET /agent/status, POST /incidents/{id}/agent/run, PUT /incidents/{id}/autonomy
+// and POST /agent/kill-switch all return 404 today (checked with curl). These shapes follow docs/statement.md section 20 and
+// docs/PROMPTS-1.md (C1: status shows adapter, breaker state, last error). Everything is optional and parsed defensively in
+// lib/agent.ts, so a differently named field degrades to "not reported" instead of breaking the page. Re-check with curl when
+// the agent branch lands.
+export type AutonomyLevel = 'L0' | 'L1' | 'L2' | 'L3'
+export interface AgentStatus {
+  /** rules | llm | fault */
+  adapter?: string | null
+  /** Honest human-readable label, e.g. "Rules engine, no language model". Preferred when present. */
+  label?: string | null
+  model?: string | null
+  /** closed | open | half_open: the circuit breaker in front of the model */
+  breaker?: string | null
+  last_error?: string | null
+  kill_switch?: boolean
+  autonomy_default?: string | null
+}
+export interface AgentStep {
+  index?: number
+  tool?: string | null
+  /** Reasoning summary for the step (never raw chain of thought). */
+  reasoning_summary?: string | null
+  summary?: string | null
+  /** ok | rejected | held | refused ... */
+  outcome?: string | null
+  guardrail?: string | null
+  duration_ms?: number | null
+  tokens?: number | null
+  result?: unknown
+}
+export interface AgentRunResult {
+  incident_id: string
+  status?: string
+  what_i_did: string
+  steps?: AgentStep[]
+  plan_id?: string | null
+  stopped_by?: string | null
+  autonomy_level?: string | null
+  [key: string]: unknown
+}
+export interface AutonomyResponse {
+  incident_id: string
+  autonomy_level: string
+  previous?: string | null
+  [key: string]: unknown
+}
+export interface KillSwitchResponse {
+  kill_switch: boolean
   [key: string]: unknown
 }

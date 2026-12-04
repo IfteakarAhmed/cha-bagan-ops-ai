@@ -1,7 +1,8 @@
-export type DotState = 'up' | 'down' | 'unknown'
+export type DotState = 'up' | 'warn' | 'down' | 'unknown'
 
 const COLORS: Record<DotState, string> = {
   up: 'bg-emerald-400 shadow-[0_0_10px_2px_rgba(52,211,153,0.65)]',
+  warn: 'bg-amber-400 shadow-[0_0_10px_2px_rgba(251,191,36,0.6)]',
   down: 'bg-rose-500 shadow-[0_0_10px_2px_rgba(244,63,94,0.7)]',
   unknown: 'bg-slate-500',
 }
