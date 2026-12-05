@@ -5,6 +5,7 @@ import type {
   ApiErrorBody,
   AgentRunResult,
   AgentStatus,
+  RemediationReport,
   ApprovalPayload,
   AutonomyResponse,
   AttributionView,
@@ -179,6 +180,7 @@ export const api = {
     call<CommandResponse>('POST', `/incidents/${enc(id)}/reopen`, { body: payload }),
 
   // Agent (docs/API-CONTRACT.md C2)
+  remediation: (id: string) => call<RemediationReport>('GET', `/incidents/${enc(id)}/remediation`),
   agentStatus: () => call<AgentStatus>('GET', '/agent/status'),
   agentRun: (id: string) => call<AgentRunResult>('POST', `/incidents/${enc(id)}/agent/run`, { body: {} }),
   setAutonomy: (id: string, level: string, reason: string) =>

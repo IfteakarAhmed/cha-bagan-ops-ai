@@ -6,6 +6,8 @@ import type {
   ClosurePayload,
   ExecuteActionPayload,
   HistoryEvent,
+  PullRequest,
+  RemediationReport,
   Incident,
   IncidentDetail,
   PipelineStage,
@@ -35,6 +37,79 @@ let nextEvent = 1
 // Default is the real default: the rules adapter, no language model.
 const autonomy = new Map<string, string>()
 const agentState = { killSwitch: false }
+// Mock Git remediation (B5): one pull request per executed action. Add ?mockci=fail to the page URL to see CI fail and the saga roll back.
+const prs = new Map<string, PullRequest[]>()
+const ciFails = () => typeof location !== 'undefined' && new URLSearchParams(location.search).get('mockci') === 'fail'
+const MOCK_BEFORE: Record<string, string> = {
+  'trafficPolicy.connectionPool.tcp.maxConnections': '20',
+  'trafficPolicy.connectionPool.http.http1MaxPendingRequests': '10',
+}
+const hex = (seed: string) => {
+  let h = 0
+  for (const c of seed) h = (h * 31 + c.charCodeAt(0)) >>> 0
+  return (h.toString(16).padStart(8, '0') + '3b9a1c7e5d2f4086a1b3c5d7e9f0').slice(0, 40)
+}
+function openPullRequest(inc: IncidentDetail, act: { action_id: string; arguments?: Record<string, unknown> | null }) {
+  const fail = ciFails()
+  const n = (prs.get(inc.incident_id)?.length ?? 0) + 1
+  const restore = ((act.arguments?.restore_fields ?? {}) as Record<string, string>)
+  const branchHash = hex(inc.incident_id + act.action_id).slice(0, 7)
+  const checks = [
+    { name: 'schema', passed: true, violations: 0 },
+    { name: 'bounds', passed: true, violations: 0 },
+    { name: 'secrets', passed: !fail, violations: fail ? 2 : 0 },
+  ]
+  const at = new Date().toISOString()
+  const pr: PullRequest = {
+    id: `PR-${String(n).padStart(3, '0')}`,
+    kind: 'revert',
+    branch: `revert/${inc.incident_id}-${branchHash}`,
+    base_branch: 'main',
+    title: `Revert the config change behind ${inc.incident_id}`,
+    status: fail ? 'CLOSED' : 'SYNCED',
+    merge_status: fail ? 'not_merged' : 'merged',
+    commit: { base: hex('base' + inc.incident_id), target: hex('target' + inc.incident_id), target_change_event: 'CHG-0021', revert: hex('revert' + inc.incident_id), merge: fail ? null : hex('merge' + inc.incident_id) },
+    diff: Object.entries(restore).map(([f, v]) => `-${f}: ${MOCK_BEFORE[f] ?? '?'}\n+${f}: ${v}`).join('\n'),
+    ci: { passed: !fail, files_checked: 1, checks, violations: fail ? [{ check: 'secrets', note: 'a field name looks like a credential' }] : [], duration_ms: 420 },
+    sync: { applied: !fail, deployed_before: fail ? null : hex('target' + inc.incident_id), deployed_after: fail ? null : hex('merge' + inc.incident_id), controller: 'simulated' },
+    failure: fail
+      ? {
+          kind: 'ci_failed',
+          reason: 'The secrets check found a field that looks like a credential.',
+          state_restored: true,
+          compensation: [
+            { step: 'close_pull_request', result: 'ok', note: `${`PR-${String(n).padStart(3, '0')}`} closed` },
+            { step: 'delete_branch', result: 'ok', note: `branch revert/${inc.incident_id}-${branchHash} deleted (local and remote)` },
+            { step: 'restore_state', result: 'ok', note: 'main has the content it had before the pull request; deployed config is unchanged' },
+          ],
+        }
+      : null,
+    changes: Object.entries(restore).map(([field, after]) => ({ field, before: MOCK_BEFORE[field] ?? null, after })),
+    events: [
+      { type: 'pr_opened', at, note: 'pull request opened' },
+      { type: fail ? 'ci_failed' : 'ci_passed', at, note: fail ? 'CI failed' : 'CI passed' },
+      ...(fail ? [{ type: 'remediation_compensated', at, note: 'rolled back' }] : [{ type: 'pr_merged', at, note: 'merged' }, { type: 'sync_applied', at, note: 'sync applied' }]),
+    ],
+  }
+  prs.set(inc.incident_id, [...(prs.get(inc.incident_id) ?? []), pr])
+  for (const e of pr.events ?? []) event(inc.incident_id, e.type, 'git-adapter', 'platform', e.note ?? e.type, e.at)
+  return pr
+}
+function remediationReport(id: string): RemediationReport {
+  const list = prs.get(id) ?? []
+  return {
+    incident_id: id,
+    configured_adapter: 'git',
+    labels: {
+      remediation: list.length ? 'implemented (git)' : 'not executed',
+      controller: list.length ? 'simulated' : 'n/a',
+      verification: list.some((p) => p.status === 'SYNCED') ? 'simulated (RECOVERED)' : 'not yet verified',
+    },
+    pull_requests: list,
+    note: list.length ? null : 'No pull request yet.',
+  }
+}
+
 const DEFAULT_LEVEL = 'L1'
 const LEVELS = ['L0', 'L1', 'L2', 'L3']
 const llmMode = (): 'rules' | 'llm' | 'down' => {
@@ -186,6 +261,13 @@ function hydrateDetail(inc: IncidentDetail): IncidentDetail {
       ? { available: true, reading: 'corrected (Part II, Section 17)', services: [{ service: inc.service, edge_path: true, indicator: sli, reason: null }] }
       : { available: false, reason: 'dataset not loaded' },
     history: history.get(inc.incident_id) ?? [],
+    remediation: prs.get(inc.incident_id)?.length
+      ? {
+          labels: remediationReport(inc.incident_id).labels,
+          pull_requests: prs.get(inc.incident_id)!.map((p) => ({ id: p.id, kind: p.kind, branch: p.branch, status: p.status, merge_status: p.merge_status, revert_commit: p.commit?.revert, ci_passed: p.ci?.passed, synced: p.status === 'SYNCED' })),
+          href: `/incidents/${inc.incident_id}/remediation`,
+        }
+      : null,
   }
 }
 
@@ -473,6 +555,7 @@ async function route(req: Req): Promise<unknown> {
     const inc = incidents.get(seg[1])
     if (!inc) throw notFound('incident', seg[1])
     if (method === 'GET' && seg.length === 2) return hydrateDetail(inc)
+    if (method === 'GET' && seg[2] === 'remediation') return remediationReport(inc.incident_id)
     if (method === 'GET' && seg[2] === 'timeline') return { entity_id: inc.incident_id, events: history.get(inc.incident_id) ?? [] }
 
     if (method === 'PATCH' && seg.length === 2) {
@@ -541,6 +624,13 @@ async function route(req: Req): Promise<unknown> {
         })
       }
       act.executed = true
+      const pr = openPullRequest(inc, act)
+      if (pr.failure) {
+        const ev = event(inc.incident_id, 'action_failed', req.actor, req.role, `${act.action} on ${act.target} failed: ${pr.failure.reason}`)
+        event(inc.incident_id, 'incident_escalated', 'worker', 'platform', 'CI failed, change rolled back, escalated to a human')
+        const tr = transition(inc, 'ESCALATED', req, 'remediation failed and was compensated')
+        return { incident_id: inc.incident_id, status: inc.status, event: ev, transitions: [tr], replayed: false }
+      }
       const ev = event(inc.incident_id, 'action_executed', req.actor, req.role, `executed ${act.action} on ${act.target}`)
       const tr = transition(inc, 'VERIFYING', req, 'all actions executed')
       measure(inc, 'auto') // the worker verifies right after an execution
