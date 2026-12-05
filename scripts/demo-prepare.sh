@@ -1,9 +1,14 @@
 #!/usr/bin/env bash
 # Demo preparation: checks the stack, resets the demo data, replays scenario A, runs the agent once, prints a checklist.
 #
-#   scripts/demo-prepare.sh              # check + reset + replay A + one agent run
-#   scripts/demo-prepare.sh --check      # read-only checks (no reset, no replay, no agent run)
+#   scripts/demo-prepare.sh              # DEFAULT path: adapter rules. check + reset + replay A + one agent run -> AWAITING_APPROVAL
+#   scripts/demo-prepare.sh --ai         # AI SEGMENT: adapter llm (Ollama). same steps, one agent run, then the model readings
+#                                        # next to the rules' readings. NEEDS_REVIEW (model and rules disagree) is a valid result.
+#   scripts/demo-prepare.sh --check      # read-only checks for the default path (no reset, no replay, no agent run)
+#   scripts/demo-prepare.sh --ai --check # read-only checks for the AI segment
 #
+# The script never edits config/agent.yaml and never starts or stops anything. The adapter is chosen by `reasoning.adapter`
+# in config/agent.yaml; for the AI segment set `adapter: llm` and restart the API with LLM_API_KEY=local-no-key.
 # WIPES the database the API uses (POST /admin/reset, X-Role: platform_engineer) and the managed-config/ sandbox.
 # Environment (all optional):
 #   BASE         API base url (the load balancer or one instance)   default http://localhost:8080
@@ -11,10 +16,10 @@
 #   OLLAMA       Ollama base url                                    default http://localhost:11434
 #   DB_PORT      Postgres host port                                 default 5433
 #   READING      fixture folder                                     default corrected
-#   ATTEMPTS     fresh tries when the model sends the incident to NEEDS_REVIEW   default 3
 # Exit code 0 only if every check is green. The script never starts or stops anything itself.
 set -u
-CHECK_ONLY=0; [ "${1:-}" = "--check" ] && CHECK_ONLY=1
+CHECK_ONLY=0; AI=0
+for a in "$@"; do case "$a" in --check) CHECK_ONLY=1 ;; --ai) AI=1 ;; *) echo "usage: $0 [--ai] [--check]" >&2; exit 2 ;; esac; done
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"; ROOT="$(cd "$HERE/.." && pwd)"
 BASE="${BASE:-http://localhost:8080}"; WORKER="${WORKER:-http://localhost:8003}"; OLLAMA="${OLLAMA:-http://localhost:11434}"
 DB_PORT="${DB_PORT:-5433}"; READING="${READING:-corrected}"
@@ -47,52 +52,61 @@ INUSE="$(jq -r '.adapter.in_use // "?"' <<<"$S" 2>/dev/null)"
 if [ "$KILL" = false ]; then ok "kill switch is OFF"; else bad "kill switch is '$KILL' (turn it off: POST /agent/kill-switch {\"on\":false,\"reason\":\"demo\"} with X-Role: sre_oncall)"; fi
 note "reasoning adapter: configured=$CONF in_use=$INUSE (model: $(jq -r '.adapter.model // "-"' <<<"$S" 2>/dev/null)); remediation adapter is read by the worker from REMEDIATION_ADAPTER (default in application.yml: $(grep -o 'REMEDIATION_ADAPTER:[a-z]*' "$ROOT/app/src/main/resources/application.yml" | cut -d: -f2))"
 
-# ---- 4. Ollama: reachable and the configured model is pulled (only checked when the llm adapter is configured)
+# ---- 4. Ollama: reachable and the configured model is pulled (red only for the AI segment, --ai)
 MODEL="$(yamlval "$ROOT/config/agent.yaml" model)"
 TAGS="$(curl -s -m 8 "$OLLAMA/api/tags")"
 if [ -n "$TAGS" ] && jq -e '.models' >/dev/null 2>&1 <<<"$TAGS"; then
-  if jq -e --arg m "$MODEL" '[.models[].name] | index($m)' >/dev/null <<<"$TAGS"; then ok "Ollama reachable at $OLLAMA and model $MODEL is pulled"; elif [ "$CONF" != llm ]; then note "Ollama is up but model '$MODEL' is not pulled (not needed: adapter $CONF)"; else bad "Ollama is up but model '$MODEL' is not pulled (ollama pull $MODEL)"; fi
-elif [ "$CONF" != llm ]; then note "Ollama is not reachable at $OLLAMA (not needed: adapter $CONF)"
-else bad "Ollama is not reachable at $OLLAMA (the llm adapter would fall back to rules; see the fallback in docs/DEMO-SCRIPT.md)"; fi
-if [ "$CONF" = llm ] && [ "$INUSE" != llm ]; then bad "adapter llm is configured but the API is using '$INUSE' ($(jq -r '.adapter.fallback_reason // "no reason given"' <<<"$S")). For a local Ollama start the API with LLM_API_KEY=local-no-key (any placeholder; Ollama ignores it)"; fi
+  if jq -e --arg m "$MODEL" '[.models[].name] | index($m)' >/dev/null <<<"$TAGS"; then ok "Ollama reachable at $OLLAMA and model $MODEL is pulled"; elif [ "$AI" = 0 ]; then note "Ollama is up but model '$MODEL' is not pulled (not needed for the default path)"; else bad "Ollama is up but model '$MODEL' is not pulled (ollama pull $MODEL)"; fi
+elif [ "$AI" = 0 ]; then note "Ollama is not reachable at $OLLAMA (not needed for the default path)"
+else bad "Ollama is not reachable at $OLLAMA (the AI segment needs it; the default path does not)"; fi
+if [ "$AI" = 1 ]; then
+  if [ "$CONF" != llm ]; then bad "AI segment: adapter is '$CONF', not llm. Set reasoning.adapter: llm in config/agent.yaml and restart the API with LLM_API_KEY=local-no-key"
+  elif [ "$INUSE" != llm ]; then bad "AI segment: adapter llm is configured but the API is using '$INUSE' ($(jq -r '.adapter.fallback_reason // "no reason given"' <<<"$S")). Restart the API with LLM_API_KEY=local-no-key (any placeholder; Ollama ignores it)"; fi
+else
+  if [ "$CONF" != rules ]; then bad "default path expects adapter rules but the API has '$CONF'. Set reasoning.adapter: rules in config/agent.yaml (re-read on change); the llm adapter is the optional AI segment: --ai"; fi
+fi
 
 if [ "$CHECK_ONLY" = 1 ] || [ "$RED" -gt 0 ]; then
   [ "$RED" -gt 0 ] && [ "$CHECK_ONLY" = 0 ] && note "stopping before the reset: fix the red items first (nothing was changed)"
 else
-  # ---- 5. reset, replay A, run the agent once. The local model is not deterministic: when it disagrees with the rules the
-  # guardrail (correctly) sends the incident to NEEDS_REVIEW, and the click path cannot plan from there. So the whole
-  # sequence is repeated from a fresh reset, up to ATTEMPTS times (default 3), until the incident can be planned.
-  ATTEMPTS="${ATTEMPTS:-3}"; N=0; READY=0
-  while [ "$N" -lt "$ATTEMPTS" ] && [ "$READY" = 0 ]; do
-    N=$((N + 1)); START_RED=$RED
-    [ "$N" -gt 1 ] && note "attempt $N of $ATTEMPTS: resetting and trying again"
-    RESET="$(H -XPOST -H 'X-Role: platform_engineer' "$BASE/admin/reset")"
-    if [ "$(jq -r .reset <<<"$RESET" 2>/dev/null)" = true ]; then ok "reset done (next incident id $(jq -r .next_incident_id <<<"$RESET"); sandbox repositories removed: $(jq -r '.sandbox_repositories_removed // "n/a"' <<<"$RESET"))"; else bad "POST /admin/reset failed: $RESET"; break; fi
-    REP="$(H -XPOST -H 'X-Role: platform_engineer' "$BASE/scenarios/replay?file=$READING/scenario-A.compact.json")"
-    DS="$(jq -r '.dataset_id // empty' <<<"$REP" 2>/dev/null)"
-    if [ -n "$DS" ] && [ "$(jq -r .status <<<"$REP")" != error ]; then ok "scenario A replayed as dataset $DS ($(jq -r '.counts.request_observations' <<<"$REP") requests)"; else bad "replay failed: $REP"; break; fi
+  # ---- 5. reset, replay A, run the agent once (one attempt, no retry: the result is what the audience will see)
+  RESET="$(H -XPOST -H 'X-Role: platform_engineer' "$BASE/admin/reset")"
+  if [ "$(jq -r .reset <<<"$RESET" 2>/dev/null)" = true ]; then ok "reset done (next incident id $(jq -r .next_incident_id <<<"$RESET"); sandbox repositories removed: $(jq -r '.sandbox_repositories_removed // "n/a"' <<<"$RESET"))"; else bad "POST /admin/reset failed: $RESET"; fi
+  REP="$(H -XPOST -H 'X-Role: platform_engineer' "$BASE/scenarios/replay?file=$READING/scenario-A.compact.json")"
+  DS="$(jq -r '.dataset_id // empty' <<<"$REP" 2>/dev/null)"
+  if [ -n "$DS" ] && [ "$(jq -r .status <<<"$REP")" != error ]; then ok "scenario A replayed as dataset $DS ($(jq -r '.counts.request_observations' <<<"$REP") requests)"; else bad "replay failed: $REP"; DS=""; fi
+  INC=""
+  if [ -n "$DS" ]; then
     ATT="$(H -H 'X-Role: platform_engineer' "$BASE/scenarios/$DS/attribution")"
     INC="$(jq -r '.incident_id // empty' <<<"$ATT")"
-    if [ "$(jq -r '.attribution.status' <<<"$ATT")" = ATTRIBUTED ] && [ -n "$INC" ]; then ok "incident $INC attributed: $(jq -r '.attribution.summary' <<<"$ATT" | cut -c1-110)"; else bad "attribution did not produce an ATTRIBUTED incident: $(jq -c '.attribution.status' <<<"$ATT")"; break; fi
+    if [ "$(jq -r '.attribution.status' <<<"$ATT")" = ATTRIBUTED ] && [ -n "$INC" ]; then ok "incident $INC attributed: $(jq -r '.attribution.summary' <<<"$ATT" | cut -c1-110)"; else bad "attribution did not produce an ATTRIBUTED incident: $(jq -c '.attribution.status' <<<"$ATT")"; INC=""; fi
+  fi
+  if [ -n "$INC" ]; then
     T0=$(date +%s); T=240 RUN="$(H -XPOST -H 'X-Role: sre_oncall' -H 'Content-Type: application/json' -d '{}' "$BASE/incidents/$INC/agent/run")"
     OUT="$(jq -r '.outcome // empty' <<<"$RUN" 2>/dev/null)"
-    if [ -n "$OUT" ]; then ok "agent run finished in $(( $(date +%s) - T0 )) s: outcome=$OUT, adapter=$(jq -r '.adapter.in_use // .adapter // "?"' <<<"$RUN" | tr -d '\n'), plan $(jq -r '.plan_id // "-"' <<<"$RUN")"; else bad "agent run failed: $(echo "$RUN" | cut -c1-200)"; break; fi
+    SECS=$(( $(date +%s) - T0 ))
+    if [ -n "$OUT" ]; then ok "agent run finished in $SECS s: outcome=$OUT, adapter in use=$(jq -r '.adapter.in_use // "?"' <<<"$RUN"), plan $(jq -r '.plan_id // "-"' <<<"$RUN")"; else bad "agent run failed: $(echo "$RUN" | cut -c1-200)"; fi
     TL="$(H "$BASE/incidents/$INC/timeline")"
-    AI="$(jq '[.events[] | select(.type=="ai_assessment")] | length' <<<"$TL" 2>/dev/null)"
-    FB="$(jq '[.events[] | select(.type=="adapter_fallback")] | length' <<<"$TL" 2>/dev/null)"
-    if [ "$CONF" != llm ]; then note "adapter $CONF: no ai_assessment events are expected (the rules fallback; say so on stage)"
-    elif [ "${AI:-0}" -gt 0 ]; then ok "$AI ai_assessment event(s) exist on $INC ($(jq -r '[.events[] | select(.type=="ai_assessment") | .payload.task] | join(", ")' <<<"$TL"))"; else bad "no ai_assessment events on $INC (fallback events: ${FB:-0}): the language model did not answer; use the rules fallback in docs/DEMO-SCRIPT.md"; break; fi
     STATUS="$(jq -r .status <<<"$(H "$BASE/incidents/$INC")")"
-    case "$STATUS" in
-      NEEDS_REVIEW|ESCALATED)
-        note "incident $INC is $STATUS ($(jq -r '[.events[] | select(.type=="agent_run_finished")] | last | .payload.note // .payload.reason // "no reason"' <<<"$TL" | cut -c1-140)); the click path cannot plan from here"
-        # the attempt does not count as a failure while there are attempts left: the next one starts from a clean reset
-        RED=$START_RED; GREEN=$((GREEN)); ;;
-      *) READY=1; ok "incident $INC is $STATUS: the click path can start (docs/DEMO-SCRIPT.md)" ;;
-    esac
-  done
-  if [ "$READY" = 0 ] && [ "$RED" -eq 0 ]; then
-    bad "after $ATTEMPTS attempt(s) the incident is not plannable (the model keeps disagreeing with the rules). Use the rules fallback in docs/DEMO-SCRIPT.md, then run this script again"
+    AIN="$(jq '[.events[] | select(.type=="ai_assessment")] | length' <<<"$TL" 2>/dev/null)"
+    if [ "$AI" = 0 ]; then
+      # default path (rules): the incident must be ready for the click path, and no model output is expected
+      if [ "$STATUS" = AWAITING_APPROVAL ]; then ok "incident $INC is AWAITING_APPROVAL with plan $(jq -r '.plan_id // "-"' <<<"$RUN"): the click path can start (docs/DEMO-SCRIPT.md)"; else bad "incident $INC is $STATUS, expected AWAITING_APPROVAL"; fi
+      [ "${AIN:-0}" -eq 0 ] && note "adapter rules: no ai_assessment events (correct: no language model is involved on this path)"
+    else
+      # AI segment: show the model reading beside the rules' reading. NEEDS_REVIEW (disagreement) is a valid, designed result.
+      if [ "${AIN:-0}" -ge 1 ]; then
+        ok "$AIN ai_assessment event(s) on $INC, advisory only, rules decide"
+        note "model vs rules, per task:"
+        while IFS= read -r l; do note "  $l"; done < <(jq -r '.events[] | select(.type=="ai_assessment") | .payload | "\(.task): model=\(.model_reading // .output.reading // "(see event)") rules=\(.rules_reading_value // "(see event)") comparison=\(.comparison // "-") latency=\(.latency_ms // "?") ms status=\(.status)"' <<<"$TL")
+      else bad "no ai_assessment events on $INC: the language model did not answer (fallback events: $(jq '[.events[] | select(.type=="adapter_fallback")] | length' <<<"$TL"))"; fi
+      case "$STATUS" in
+        NEEDS_REVIEW) note "incident $INC is NEEDS_REVIEW: the model and the rules disagree; the guardrail is working, planning is refused, a human decides. $(jq -r '[.events[] | select(.type=="agent_run_finished")] | last | .payload.note // ""' <<<"$TL" | cut -c1-160)" ;;
+        AWAITING_APPROVAL) note "incident $INC is AWAITING_APPROVAL: model and rules agree; the click path can continue" ;;
+        *) note "incident $INC is $STATUS" ;;
+      esac
+      [ "$SECS" -gt 60 ] && note "the run took over 60 s: say so, a local 7B model on CPU is slow"
+    fi
   fi
 fi
 

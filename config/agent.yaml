@@ -2,8 +2,9 @@
 # Guardrails must be enforced by your code, not by this file or by a prompt.
 
 reasoning:
-  adapter: llm              # DEMO DEFAULT: local Ollama. rules | llm | fault   (rules = deterministic, NO language model; fault replays fixtures/agentic/llm-faults.json)
-                            # Fallback if Ollama is slow or down during the demo: set `adapter: rules` (re-read on change, no restart), see docs/DEMO-SCRIPT.md
+  adapter: rules            # DEMO DEFAULT: deterministic, NO language model. rules | llm | fault   (fault replays fixtures/agentic/llm-faults.json)
+                            # Optional AI segment of the demo: set `adapter: llm` (local Ollama, qwen2.5:7b-instruct, advisory only), start the API with
+                            # LLM_API_KEY=local-no-key and restart it. See docs/DEMO-SCRIPT.md ("AI segment"). A model/rules disagreement ends in NEEDS_REVIEW by design.
   fallback: rules           # what answers when the llm is configured but has no key or a call fails (recorded as adapter_fallback)
   llm:                      # any OpenAI-compatible chat-completions endpoint. Demo default: Ollama on this machine (no key)
     base_url: http://localhost:11434/v1

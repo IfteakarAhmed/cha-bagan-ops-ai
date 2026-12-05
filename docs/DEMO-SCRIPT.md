@@ -5,17 +5,17 @@ Plain `npm run dev` is mock mode and shows fake data: never demo from it.
 
 ## Before the clock starts (about 2 minutes, once)
 
-Demo defaults: `config/agent.yaml` has `reasoning.adapter: llm` (Ollama, `qwen2.5:7b-instruct`); `application.yml` has `REMEDIATION_ADAPTER` default `git` (real local git repository, simulated GitOps controller).
+Demo defaults: `config/agent.yaml` has `reasoning.adapter: rules` (deterministic, **no language model**); `application.yml` has `REMEDIATION_ADAPTER` default `git` (real local git repository, simulated GitOps controller). The local model (Ollama, `qwen2.5:7b-instruct`) stays configured and is shown in the optional **AI segment** at the end, never in the main 5 minutes.
 
 ```bash
 docker compose up -d db
 # API on 8080 (the console and the script point here; or run the nginx LB of stack/lb in front of 8001/8002 and keep BASE=http://localhost:8080)
-LLM_API_KEY=local-no-key SERVER_PORT=8080 java -jar app/target/app-0.1.0-SNAPSHOT.jar &     # the llm adapter wants a key variable; Ollama ignores the value
+SERVER_PORT=8080 java -jar app/target/app-0.1.0-SNAPSHOT.jar &
 java -jar app/target/app-0.1.0-SNAPSHOT.jar --spring.profiles.active=worker &                  # worker health on :8003
-scripts/demo-prepare.sh        # checklist: Postgres, API, worker, kill switch off, Ollama + model; then reset, replay A, run the agent once
+scripts/demo-prepare.sh        # checklist: Postgres, API, worker, kill switch off, adapter rules; then reset, replay A, run the agent once
 ```
 
-`demo-prepare.sh` must end **GREEN**. It leaves `INC-0001` attributed, with a plan proposed by the agent and `ai_assessment` events recorded, in status **AWAITING_APPROVAL**. It prints how long the agent run took: **if that is over about 60 s, or any line is red, use the fallback below before you start.** `scripts/demo-prepare.sh --check` re-checks without touching data. Reload the console after the script ran. Role selector: **SRE on call**.
+`demo-prepare.sh` must end **GREEN** (about 1 s for the agent run). It leaves `INC-0001` attributed, with a plan `PLAN-001` proposed by the agent, in status **AWAITING_APPROVAL**, and no `ai_assessment` events (correct: no model is involved). Any red line: fix it before you start; `scripts/demo-prepare.sh --check` re-checks without touching data. Reload the console after the script ran. Role selector: **SRE on call**.
 
 ## The 5-minute click path
 
@@ -23,7 +23,7 @@ scripts/demo-prepare.sh        # checklist: Postgres, API, worker, kill switch o
 |---|---|---|
 | 0:00 | **Incidents**, open **INC-0001** (Guided view) | "At 02:05 payments are failing. In the incident we copy, an engineer restarted the wrong service for 22 minutes. Everything here is replayed fixture data; I label what is real, simulated and measured." |
 | 0:30 | **Show details: cause and evidence** | "Cause: `DestinationRule ledger-service`, `maxConnections` 200 to 20 and `http1MaxPendingRequests` 1024 to 10, one commit. 4,260 of 30,000 requests failed, burn 142x, SEV-1, from the stored request rows. Evidence chips cite a metric, a log and a span. **Ruled out** lists what was checked and why it was dropped. Attribution is deterministic rules." |
-| 1:15 | The **What the AI read (advisory only, the rules decide)** panel; the **Agent** panel | "The local model (Ollama, qwen2.5 7B) read the logs, gave its own judgment of the commit's intent and wrote the narrative (say what the panel shows; with the 7B model it often reads `probable_mistake` where the rules read `deliberate_mitigation`, see the fallback section). Its output is stored beside the rules' result and never decides. Guardrails are code: schema, evidence ids, tool allowlist, policy, budget. If the model is down we fall back to rules and say so." |
+| 1:15 | The **Agent** panel (adapter badge: **rules**) | "The reasoner here is the deterministic rules adapter: no language model is involved in this run, and every number and reading is reproducible. The model adapter is the same port, advisory only, and I show it at the end if there is time. Guardrails are code: schema, evidence ids, tool allowlist, policy, budget; the agent cannot approve." |
 | 2:00 | **Show details: plan and safety checks** | "The ladder chose roll back; there is no restart rung. Eight guards, in order. Three HOLD: service-wide blast radius, roll back needs L2 and the incident is at L1, so a person approves. The agent cannot approve." |
 | 2:40 | **Approve fix**, then **Run fix** | "Approval is a human role. Run fix only queues (202); the worker applies it." |
 | 3:00 | Terminal: `curl -s localhost:8080/incidents/INC-0001/remediation \| jq -r '.labels, .pull_requests[0] \| (.id, .branch, .status, .diff, .ci.passed)'` | "A real pull request in a real git repository: branch `revert/INC-0001-...`, `git revert` of the blamed commit, CI (schema, bounds, secrets) passed, merged only because CI passed and a person approved, then the simulated GitOps controller applied it. Nothing wrote to the live config directly." |
@@ -33,26 +33,35 @@ scripts/demo-prepare.sh        # checklist: Postgres, API, worker, kill switch o
 
 Optional 20 seconds if time is left: in the terminal, `scripts/git-remediation-demo.sh --fail-ci` shows the compensation path (CI fails, the pull request is closed, the branch deleted, the incident escalated). It starts its own API and worker on other ports and resets the data, so run it only after the main demo.
 
-**Do not say:** "live telemetry", "real Kubernetes/Argo", "the AI decided", "measured recovery" (for A), "multi-instance".
+**Do not say:** "live telemetry", "real Kubernetes/Argo", "the AI decided", "the AI found the cause" (attribution is rules), "measured recovery" (for A), "multi-instance".
 
-## Fallback: Ollama is slow, down, or disagrees with the rules
+## AI segment (optional, after the main 5 minutes, about 2 minutes)
 
-Measured on this machine with `qwen2.5:7b-instruct`: the agent run takes 35 to 45 s, and **in 3 of 3 consecutive prepare attempts the model read the change as `probable_mistake` while the rules read `deliberate_mitigation`** (one earlier run agreed). On disagreement the guardrail sends the incident to `NEEDS_REVIEW` (rules decide, both readings are kept as evidence) and **planning is refused from there**, so the approve, Run fix and closure steps cannot start. That is the system behaving as designed, but it breaks the click path. Treat the llm adapter as likely to end the demo at 1:15 and decide before you go on stage.
+A separate run on the local model. **Honest wording: the model is `qwen2.5:7b-instruct`, running locally on this machine through Ollama; it is advisory only; the rules decide; the language-model adapter never raises autonomy, approves or executes anything.**
 
-`demo-prepare.sh` tries up to 3 times (`ATTEMPTS=n` to change) and ends red, with the reason, if the incident is still `NEEDS_REVIEW`.
+Setup (the run takes **30 to 45 s on CPU**: start it before you talk, or have it ready):
 
-Other symptoms: red on Ollama or on `adapter llm ... using 'rules'`, a run over about 60 s, or the AI panel badge says **rules fallback** (the circuit breaker sends calls to rules after 3 failures for 60 s; do not rely on it live).
+1. Edit `config/agent.yaml`: `reasoning.adapter: llm` (the `llm:` block already points at `http://localhost:11434/v1`, model `qwen2.5:7b-instruct`).
+2. Restart the API with a placeholder key (the adapter wants the variable, Ollama ignores the value), keep the worker running:
+   ```bash
+   LLM_API_KEY=local-no-key SERVER_PORT=8080 java -jar app/target/app-0.1.0-SNAPSHOT.jar &
+   ```
+3. `scripts/demo-prepare.sh --ai` : checks that the adapter in use is `llm` and Ollama has the model, resets, replays A, runs the agent once, and prints for each of the three tasks (`intent_assessment`, `failure_mode_reading`, `operator_narrative`) the model's reading next to the rules' reading, the comparison, and the latency. `curl -s localhost:8080/agent/status | jq .adapter` should say `in_use: llm, is_language_model: true`.
 
-1. Switch the adapter to rules: edit `config/agent.yaml`, `reasoning.adapter: rules` (re-read on change, **no restart**; `curl -s localhost:8080/agent/status | jq .adapter` shows `configured: rules, in_use: rules, is_language_model: false`).
-2. Run `scripts/demo-prepare.sh` again. With rules it is green in about 1 s: `INC-0001` reaches `AWAITING_APPROVAL` with `PLAN-001`, and no `ai_assessment` events are expected (the script says so).
-3. Run the click path as above, skipping the 1:15 step. Say: "Today the reasoner is the deterministic rules adapter; the language-model adapter is the same port, advisory only, and when it disagrees with the rules the platform hands the incident to a person." Do not claim a model read anything.
-4. Back to the model later: set `adapter: llm` and start the API with `LLM_API_KEY=local-no-key` (any value).
+What to show: reload the console; open **INC-0001**; the panel **What the AI read (advisory only, the rules decide)** shows the three `ai_assessment` events beside the rules' reading (in the console, or `curl -s localhost:8080/incidents/INC-0001/timeline | jq '.events[] | select(.type=="ai_assessment") | .payload | {task, model_reading, rules_reading_value, comparison, latency_ms, decision_authority}'`).
 
-The NEEDS_REVIEW outcome can also be shown on purpose: it is the disagreement guardrail at work (the model never overrides the rules). Do it as a separate, short run, not as the main story.
+There are two possible outcomes, and both are correct behaviour:
 
-Checked on a live API with the rules fallback: prepare green, approve, Run fix, `PR-0001` SYNCED, labels `implemented (git)` / controller `simulated` / verification `simulated (RECOVERED)`, incident VERIFYING for human closure.
+- **Model and rules agree** (the script prints `agree`; incident `AWAITING_APPROVAL`): say "the model's reading matches the rules; it is stored beside them and changes nothing". The click path can continue from approval as above.
+- **Model and rules disagree**, typically `intent_assessment`: model `probable_mistake` against rules `deliberate_mitigation` (the script prints `NEEDS_REVIEW`): this is the **guardrail working**, not a failure. Say "when a language model disagrees with the rules the platform does not pick a side: both readings are kept as evidence, the rules' result stays in force, **planning is refused** and the incident goes to `NEEDS_REVIEW` for a human to decide". Show the refusal: `curl -s -XPOST -H 'X-Actor: demo' -H 'X-Role: sre_oncall' -H 'Content-Type: application/json' -d '{}' localhost:8080/incidents/INC-0001/plans | jq -c '{error,message}'` answers `INVALID_TRANSITION ... NEEDS_REVIEW`. A person then decides; there is no button that lets the model override.
 
-Not rehearsed in a browser: the click path was written from the console's button labels and checked against the API with the same calls (approve, run, remediation, closure all run green on a live API); walk it once in the UI before presenting.
+The outcome is **not predictable**: on this machine the model disagreed with the rules in 4 consecutive runs earlier in this preparation session and agreed in the next 7 runs, with the same data and `temperature: 0`. Do not promise either outcome; prepare to narrate both. Do not claim the model "found" the cause (the attribution is rules) or "decided" anything.
+
+If Ollama is slow or down: `scripts/demo-prepare.sh --ai` goes red (adapter in use is not `llm`, or Ollama does not answer, or no `ai_assessment` events). Skip the segment. The circuit breaker sends calls to rules after 3 failures for 60 s and records `adapter_fallback`; do not rely on it live.
+
+Back to the default path afterwards: set `adapter: rules` (re-read on change, no restart needed in this direction), then `scripts/demo-prepare.sh` (GREEN) resets everything.
+
+Not rehearsed in a browser: the click path was written from the console's button labels and checked against the API with the same calls (approve, run, remediation, closure ran green on a live API with the rules adapter); walk it once in the UI before presenting.
 
 ## Backup: the same demo with curl
 
@@ -81,7 +90,7 @@ Re-sending the action request with the same `idempotency_key` returns `200` with
 
 ## Likely judge questions, honest answers
 
-1. **Is there an LLM in this?** Yes, advisory only: the demo default is a local Ollama `qwen2.5:7b-instruct` that reads logs, judges commit intent and writes the narrative; the rules decide everything. `GET /agent/status` shows `is_language_model: true` only when the model is actually answering, and `adapter_fallback` events record when rules answered instead. We make no claim about model quality beyond what the recorded events show. The guardrails around any model (schema, evidence ids, tool allowlist, policy, budget) are code and are tested against the scenario-R fault outputs.
+1. **Is there an LLM in this?** Yes, optional and advisory only. The demo default is the deterministic rules adapter; in the AI segment a local Ollama `qwen2.5:7b-instruct` reads logs, judges commit intent and writes the narrative beside the rules' reading, and the rules decide everything (a disagreement ends in `NEEDS_REVIEW`). `GET /agent/status` shows `is_language_model: true` only when the model is actually answering, and `adapter_fallback` events record when rules answered instead. We make no claim about model quality beyond what the recorded events show. The guardrails around any model (schema, evidence ids, tool allowlist, policy, budget) are code and are tested against the scenario-R fault outputs.
 2. **Is the fix real?** Partly, and labelled. With the git adapter (demo default) the change is a real branch, `git revert`, pull request record, CI run and merge in a real local git repository; the GitOps controller that applies it is simulated (a pointer file), and there is no Kubernetes or Istio. With `REMEDIATION_ADAPTER=simulated` it is Postgres rows. Cluster rungs such as circuit-break stay simulated either way.
 3. **Is "recovered" measured?** For scenario A, no: the fixture has no post-change requests, so a labelled simulated profile supplies burn 0.2× and the console and payload say `simulated`. The measured path (re-run the SLI on post-change rows, threshold 1×, `INSUFFICIENT_DATA` if too little) is implemented and unit-tested but no demo fixture exercises it end to end.
 4. **What if we regenerate the fixtures with another seed or rename the IDs?** Nothing in the code names a scenario letter, record id or threshold; they come from data and `config/`. Golden tests read expected values from `tests/acceptance/cases-part1.json`. We have not run a regenerated-seed pass, so treat that as designed, not proven.
