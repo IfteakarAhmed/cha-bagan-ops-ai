@@ -1,3 +1,4 @@
+import { roleBlock } from './perms'
 import type { AgentOutcome, AgentStatus, AiAssessment, AutonomyLevel, HistoryEvent } from '../types'
 
 export const AUTONOMY: { level: AutonomyLevel; name: string; meaning: string }[] = [
@@ -132,3 +133,28 @@ export function readingText(a: AiAssessment): string | null {
   return null
 }
 export const uncertaintyNote = (a: AiAssessment): string | null => str(a.output?.uncertainty_note)
+
+/** Statuses from which POST /incidents/{id}/agent/run is accepted (API contract: ATTRIBUTED or PLANNING). */
+export const AGENT_RUNNABLE = ['ATTRIBUTED', 'PLANNING']
+
+const STATUS_WHY: Record<string, string> = {
+  DETECTED: 'the cause is not attributed yet',
+  ATTRIBUTING: 'the cause is still being attributed',
+  NEEDS_REVIEW: 'the incident needs a person to review the cause first',
+  AWAITING_APPROVAL: 'a plan is already waiting for approval',
+  EXECUTING: 'a plan is already running',
+  VERIFYING: 'a plan has run and is being verified',
+  RESOLVED: 'the incident is closed',
+  ESCALATED: 'the incident is escalated to a person',
+}
+
+/** null if the agent may run now; otherwise the exact reason, naming the status, role or permission. */
+export function agentRunBlock(status: unknown, role: string, agentError: boolean): string | null {
+  const roleReason = roleBlock(role, 'agent_run')
+  if (roleReason) return roleReason.replace('cannot do this', 'lacks the agent_run permission')
+  if (agentError) return 'The agent is unavailable right now (GET /agent/status failed)'
+  const st = typeof status === 'string' ? status.trim().toUpperCase() : ''
+  if (AGENT_RUNNABLE.includes(st)) return null
+  const why = STATUS_WHY[st] ?? 'the status is not one the agent runs from'
+  return `The agent runs only from ${AGENT_RUNNABLE.join(' or ')}; this incident is ${st || String(status)} (${why})`
+}

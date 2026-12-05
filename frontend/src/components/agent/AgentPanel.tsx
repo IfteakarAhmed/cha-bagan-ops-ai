@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { api, getRole, toErrorInfo, type ErrorInfo } from '../../api'
-import { AUTONOMY, autonomyNote, effectiveLevel, isLevel, latestAssessments, outcomeMeta } from '../../lib/agent'
+import { AUTONOMY, agentRunBlock, autonomyNote, effectiveLevel, isLevel, latestAssessments, outcomeMeta } from '../../lib/agent'
 import { roleBlock } from '../../lib/perms'
 import type { AgentRunResult, AgentStep, AutonomyLevel, HistoryEvent, IncidentDetail } from '../../types'
 import { Badge, type Tone } from '../ui/Badge'
@@ -68,12 +68,8 @@ export function AgentPanel({ incident: i, events, onUpdated }: Props) {
   const killed = agent.status?.autonomy.kill_switch === true
   const local = chosen && chosen.atEvents === events.length ? chosen.level : null
   const level: AutonomyLevel | null = killed ? 'L0' : (local ?? effectiveLevel(agent.status, events))
-  const canRun = i.status === 'ATTRIBUTED' || i.status === 'PLANNING'
-
-  const runBlock =
-    roleBlock(role, 'agent_run') ??
-    (agent.error ? 'The agent is unavailable right now' : null) ??
-    (canRun ? null : i.status === 'ATTRIBUTING' || i.status === 'DETECTED' ? 'Wait until the cause is attributed' : 'The agent runs once the cause is attributed, before a plan is running')
+  const runBlock = agentRunBlock(i.status, role, agent.error !== null)
+  if (import.meta.env.DEV) console.debug('[agent panel]', { status: i.status, plans: i.plans?.length, role, agent_run_allowed: roleBlock(role, 'agent_run') === null, agentError: agent.error?.error ?? null, runBlock })
   const levelBlock = roleBlock(role, 'set_autonomy') ?? (killed ? 'The kill switch holds every incident at L0' : null)
   const explainOnly = level === 'L0'
 
