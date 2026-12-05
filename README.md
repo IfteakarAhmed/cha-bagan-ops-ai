@@ -176,6 +176,7 @@ Tick these in order; each one catches a failure that has already happened in reh
 - [ ] Rehearse once end to end (*Run scenario A end to end* → Propose plan → Approve fix → Run fix → Close), then reset again.
 - [ ] `scripts/demo-prepare.sh` ends GREEN (Postgres, API :8080, worker :8003, adapter rules, kill switch off, reset, scenario A, one agent run). Optional AI segment on the local Ollama: set `adapter: llm`, restart the API with `LLM_API_KEY=local-no-key`, `scripts/demo-prepare.sh --ai`. Click path and AI segment: [docs/DEMO-SCRIPT.md](docs/DEMO-SCRIPT.md).
 - [ ] Git remediation is the default adapter in `application.yml` (`REMEDIATION_ADAPTER`, default `git`; tests pin `simulated`). See [docs/GIT-REMEDIATION.md](docs/GIT-REMEDIATION.md); `scripts/git-remediation-demo.sh` shows the pull request, CI and sync.
+- [ ] If the judges bring their own data: [docs/NEW-DATA.md](docs/NEW-DATA.md) (`FIXTURES_DIR`, restart the API, reset, replay; the console's Scenario Runner header shows the folder in use).
 - [ ] Have the curl backup in [docs/DEMO-SCRIPT.md](docs/DEMO-SCRIPT.md) open in a terminal, and be ready to say: replayed fixtures, rules not a model, a local git sandbox with a simulated controller (or a simulated cluster with `REMEDIATION_ADAPTER=simulated`), simulated verification for A.
 
 ## Ingest and replay
@@ -183,6 +184,7 @@ Tick these in order; each one catches a failure that has already happened in reh
 `POST /scenarios/replay?file=<path under fixtures/>` loads a fixture and returns a stable `dataset_id` (`corrected/scenario-A.compact.json` becomes `corrected-scenario-A`).
 Same content and directory: `unchanged`; changed content: replaced in one transaction. Unknown services and objects are kept verbatim and flagged, never mapped to a similar name.
 `scenario=` on read endpoints accepts a `dataset_id`, a path, or a label matching exactly one dataset (several: `400 ambiguous_scenario`).
+**Judge-supplied dataset:** set `FIXTURES_DIR` to the folder, restart the API, reset, replay. Folder layout, console steps and the labels shown when post-fix telemetry is missing: [docs/NEW-DATA.md](docs/NEW-DATA.md).
 Config: `FIXTURES_DIR`, `DIRECTORY_PATH` (`config/directory.yaml`, re-read on change), `CLOCK_MODE` (`fixture` | `system`; the fixture clock returns `context.decision_time`, else `window.end`).
 All endpoints, error codes and event types: [docs/API-CONTRACT.md](docs/API-CONTRACT.md).
 
@@ -207,7 +209,7 @@ Reading used: the **corrected** fixtures (`fixtures/corrected/`, statement Secti
 
 `./mvnw verify` (needs the DB up) runs unit tests in `core/` and Spring tests in `app/`, including `ArchitectureTest`, golden tests for the SLI numbers (`SliGoldenTest`),
 attribution, impact and the gate, and execution tests (replay, parallel keys, killed worker, fail-closed). I did not re-run the suite while writing these docs; run it before relying on a pass.
-Not written: a chaos test of Collector/LLM outages, a regenerated-seed run (`tools/make_fixtures.py --seed 7`), contract tests per port.
+Not written: a chaos test of Collector/LLM outages, contract tests per port. A regenerated-seed run (`tools/make_fixtures.py --seed 7`) was done by hand on 2026-12-05 and is documented in [docs/NEW-DATA.md](docs/NEW-DATA.md) (sweep A-H: 145 passed, 0 failed); it is not part of `./mvnw verify`.
 
 ## AI approach
 
