@@ -584,6 +584,8 @@ export interface IncidentDetail extends Incident {
   plans: PlanRecord[]
   indicator: IncidentIndicatorBlock | null
   history: HistoryEvent[]
+  /** Short form of GET /incidents/{id}/remediation. Absent until an action ran. */
+  remediation?: RemediationSummary | null
 }
 
 // ---- command payloads ----
@@ -753,5 +755,68 @@ export interface AiAssessment {
   manual_review?: boolean
   rejected_by?: string | null
   reason?: string | null
+  note?: string | null
+}
+
+// ---- Git remediation (B5, docs/API-CONTRACT.md "B5: Git remediation") ----
+export interface RemediationLabels {
+  /** "implemented (git)" | "simulated (<adapter> cluster)" | "not executed" */
+  remediation: string
+  /** "simulated" | "n/a" */
+  controller: string
+  verification: string
+  meaning?: string
+}
+export interface RemediationSummary {
+  labels: RemediationLabels
+  pull_requests: { id: string; kind?: string; branch: string; status: string; merge_status?: string | null; revert_commit?: string | null; ci_passed?: boolean | null; synced?: boolean }[]
+  href?: string
+}
+export interface CiCheck {
+  name: string
+  passed: boolean
+  violations?: number
+}
+export interface PrCi {
+  passed?: boolean
+  files_checked?: number
+  checks?: CiCheck[]
+  violations?: unknown[]
+  ci_error?: string | null
+  duration_ms?: number
+}
+export interface CompensationStep {
+  step: string
+  result: string
+  note?: string
+}
+export interface PrFailure {
+  /** ci_failed | merge_conflict | sync_timeout | config_conflict | revert_conflict | ... */
+  kind: string
+  reason?: string
+  compensation?: CompensationStep[]
+  state_restored?: boolean
+}
+export interface PullRequest {
+  id: string
+  kind?: string
+  branch: string
+  base_branch?: string
+  title?: string
+  status: 'BRANCHING' | 'OPEN' | 'CI_PASSED' | 'MERGED' | 'SYNCED' | 'CLOSED' | string
+  merge_status?: string | null
+  commit?: { base?: string | null; target?: string | null; target_change_event?: string | null; revert?: string | null; merge?: string | null }
+  diff?: string | null
+  ci?: PrCi | null
+  sync?: { applied?: boolean; deployed_before?: string | null; deployed_after?: string | null; controller?: string | null }
+  failure?: PrFailure | null
+  changes?: { field: string; before: unknown; after: unknown }[]
+  events?: { type: string; at?: string; note?: string | null }[]
+}
+export interface RemediationReport {
+  incident_id: string
+  configured_adapter?: string
+  labels: RemediationLabels
+  pull_requests: PullRequest[]
   note?: string | null
 }

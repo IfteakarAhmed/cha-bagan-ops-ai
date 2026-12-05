@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { api } from '../../api'
+import { RemediationCard } from './RemediationCard'
 import { AgentPanel } from '../agent/AgentPanel'
 import { GuidedView } from '../guided/GuidedView'
 import { usePoll } from '../../hooks/usePoll'
@@ -97,6 +98,7 @@ export function IncidentDetail({ id }: { id: string }) {
       <AgentPanel incident={i} events={events} onUpdated={refreshAll} />
 
       <PlanPanel incident={i} onUpdated={refreshAll} />
+      <RemediationCard incident={i} />
 
       <LifecycleActions incident={i} events={events} onUpdated={refreshAll} />
 

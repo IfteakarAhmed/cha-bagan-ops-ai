@@ -8,6 +8,7 @@ import { BlastRadius } from '../incidents/BlastRadius'
 import { HistoryTimeline } from '../incidents/HistoryTimeline'
 import { IndicatorPanel } from '../incidents/IndicatorPanel'
 import { SeverityPill } from '../incidents/Pills'
+import { RemediationCard } from '../incidents/RemediationCard'
 import { PlanPanel } from '../incidents/PlanPanel'
 import { Stepper } from './Stepper'
 import { StepCard } from './StepCard'
@@ -69,6 +70,11 @@ export function GuidedView({ incident: i, events, onUpdated }: Props) {
       {i.plans.length > 0 && (
         <Details title="plan and safety checks">
           <PlanPanel incident={i} onUpdated={onUpdated} />
+        </Details>
+      )}
+      {(i.remediation?.pull_requests.length ?? 0) > 0 && (
+        <Details title="the config change (pull request, checks, apply)" open>
+          <RemediationCard incident={i} />
         </Details>
       )}
       <Details title="service health, burn rate and exclusions">

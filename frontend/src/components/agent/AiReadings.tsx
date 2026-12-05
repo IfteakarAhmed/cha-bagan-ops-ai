@@ -70,6 +70,12 @@ function Card({ item }: { item: Assessment }) {
       )}
 
       {reading && <p className="mt-2 text-slate-100">{reading}</p>}
+      {a.rules_reading_value && !disagree && (
+        <p className="mt-1 text-slate-300">
+          <span className="text-xs font-semibold uppercase tracking-wider text-slate-400">Rules' reading: </span>
+          {a.rules_reading_value}
+        </p>
+      )}
       {a.task === 'operator_narrative' && a.output && <div className="mt-2"><Narrative o={a.output} /></div>}
       {unsure && (
         <p className="mt-1.5 text-slate-300">
