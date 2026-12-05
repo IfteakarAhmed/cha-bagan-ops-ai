@@ -16,3 +16,26 @@ export function explainGuard(guard: string, blast?: string | null): string {
   const m = MEANING[norm(guard)]
   return m ? `Held ${m({ blast })}.` : 'Held by this safety guard until a human decides.'
 }
+
+export interface GuardReason {
+  guard: string
+  reason: string
+}
+
+/**
+ * The guards that put a plan on hold, each with its own reason, for the "Needs human approval because ..." banner.
+ * Prefers the per-guard gate verdicts of the actions (guard and reason always belong together); falls back to the
+ * plan's holds[] where held_by[i] pairs with reasons[i].
+ */
+export function holdReasons(plan: {
+  actions: { gate?: { verdicts?: { guard: string; outcome: string; reason: string }[] } | null }[]
+  holds?: { held_by: string[]; reasons: string[] }[]
+}): GuardReason[] {
+  const out: GuardReason[] = []
+  for (const a of plan.actions) {
+    for (const v of a.gate?.verdicts ?? []) if (v.outcome === 'HOLD') out.push({ guard: v.guard, reason: v.reason })
+  }
+  if (out.length > 0) return out
+  for (const h of plan.holds ?? []) h.held_by.forEach((g, i) => out.push({ guard: g, reason: h.reasons[i] ?? explainGuard(g) }))
+  return out
+}

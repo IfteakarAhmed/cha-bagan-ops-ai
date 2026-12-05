@@ -562,3 +562,8 @@ Only when `reasoning.adapter: llm` and the level is above L0. After the rules at
 - `unavailable`: the model did not answer (no key, HTTP error, 429, timeout, breaker open); `reason` says why, `model` is null, `manual_review` true, `input` is kept. One `adapter_fallback` event is recorded per run.
 - `not_applicable`: nothing to assess (for example no change record is cited).
 One `agent_step` (`kind: "advisory"`) summarises the three. `GET /agent/status` `adapter` gains, when `configured` is `llm`: `model`, `advisory_tasks[]` and `circuit_breaker {state: closed|open|half_open, consecutive_failures, last_failure, retry_in_seconds}`. A run response reports `adapter.in_use: "rules"` and `fallback_active: true` if the rules answered in place of the model at any point of the run.
+
+
+## B5: Git remediation (additions)
+
+`GET /incidents/{id}/remediation` (no role; unknown incident 404): `{incident_id, configured_adapter, labels, pull_requests[]}`; each PR has `id, kind, branch, base_branch, title, body, status (BRANCHING|OPEN|CI_PASSED|MERGED|SYNCED|CLOSED), merge_status, commit{base,target,target_change_event,revert,merge}, diff, ci, sync{applied,deployed_before,deployed_after,controller}, failure, changes, events`. `GET /incidents/{id}` gains `remediation` (summary). New history event types: `pr_opened, ci_passed, ci_failed, pr_merged, sync_applied, config_conflict, remediation_compensated`. A failed saga ends as `action_failed` + `incident_escalated` (`failure_kind` = ci_failed, merge_conflict, sync_timeout, config_conflict, revert_conflict, ...). `action_executed.outcome` gains `label` (implemented|simulated) and `detail`.

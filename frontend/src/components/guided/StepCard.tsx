@@ -1,12 +1,13 @@
 import { useState, type ReactNode } from 'react'
 import { api, getRole, toErrorInfo, type ErrorInfo } from '../../api'
-import { explainGuard } from '../../lib/guards'
+import { holdReasons } from '../../lib/guards'
 import { latestPlan, nextAction, verificationState } from '../../lib/guided'
 import { useCooldown } from '../../hooks/useCooldown'
 import { roleBlock } from '../../lib/perms'
 import type { HistoryEvent, IncidentDetail } from '../../types'
 import { ErrorNote } from '../ui/ErrorNote'
 import { useToast } from '../ui/Toast'
+import { HoldBanner } from '../incidents/HoldBanner'
 import { BeforeAfter } from './BeforeAfter'
 
 interface Props {
@@ -34,7 +35,6 @@ export function StepCard({ incident: i, events, onUpdated }: Props) {
   const action = nextAction(i)
   const attr = i.attribution?.generated ?? null
   const field = attr?.fields?.[0]
-  const hold = plan?.holds?.[0]
   const blastCount = i.blast_radius?.services.length
   const chosen = plan?.actions[0]
   const fix = chosen ? `${chosen.action.replace(/[_-]/g, ' ')} on ${chosen.target}` : 'the recommended fix'
@@ -113,10 +113,8 @@ export function StepCard({ incident: i, events, onUpdated }: Props) {
         body: (
           <>
             <p>Proposed fix: <b>{fix}</b>.</p>
-            <p>
-              {blastCount !== undefined ? <>It could affect <b>{blastCount}</b> service{blastCount === 1 ? '' : 's'}. </> : null}
-              {hold ? explainGuard(hold.held_by[0] ?? 'approval', chosen?.blast_radius) : 'A person has to approve changes to live systems.'}
-            </p>
+            <p>{blastCount !== undefined ? <>It could affect <b>{blastCount}</b> service{blastCount === 1 ? '' : 's'}.</> : null}</p>
+            {plan && holdReasons(plan).length > 0 ? <HoldBanner holds={holdReasons(plan)} approverRoles={plan.approver_roles} /> : <p>A person has to approve changes to live systems.</p>}
             <p className="text-slate-400">Read the safety checks under Show details if you want the full reasoning.</p>
           </>
         ),

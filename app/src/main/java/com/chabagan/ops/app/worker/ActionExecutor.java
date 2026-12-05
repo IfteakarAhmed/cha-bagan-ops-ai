@@ -22,6 +22,9 @@ import com.chabagan.ops.core.remediation.ActionCommand;
 import com.chabagan.ops.core.remediation.ChangePlanner;
 import com.chabagan.ops.core.remediation.PreconditionFailedException;
 import com.chabagan.ops.core.remediation.Remediation;
+import com.chabagan.ops.core.remediation.RemediationContext;
+import com.chabagan.ops.core.remediation.RemediationEvent;
+import com.chabagan.ops.core.remediation.RemediationFailedException;
 import com.chabagan.ops.core.remediation.RemediationOutcome;
 import com.chabagan.ops.core.remediation.RemediationOutcome.AppliedEdit;
 import com.chabagan.ops.core.remediation.RemediationUnavailableException;
@@ -66,6 +69,7 @@ public class ActionExecutor {
 
     private static final Logger log = LoggerFactory.getLogger(ActionExecutor.class);
     private static final Actor WORKER = new Actor("ops-worker", "platform");
+    private static final com.fasterxml.jackson.databind.ObjectMapper JSON = new com.fasterxml.jackson.databind.ObjectMapper();
 
     private final OutboxRepository outbox;
     private final EventLog events;
@@ -216,7 +220,9 @@ public class ActionExecutor {
         Instant at = clock.now();
         ActionCommand cmd = ChangePlanner.plan(rung.get(), snap.datasetId(), actionId, target,
                 cause.map(CauseFieldsReader.Cause::objectRef).orElse(null),
-                cause.map(CauseFieldsReader.Cause::fields).orElse(List.of()), key, requester.actor(), at);
+                cause.map(CauseFieldsReader.Cause::fields).orElse(List.of()), key, requester.actor(), at)
+                .withContext(new RemediationContext(incidentId, cause.map(CauseFieldsReader.Cause::changeEvent).orElse(null), planId,
+                        planned.path("reason").asText(null), approver, needsApproval, evidenceOf(cause)));
 
         health.requireWritable();               // the audit record must be writable before the effect (fail closed)
         RemediationOutcome outcome;
@@ -229,6 +235,10 @@ public class ActionExecutor {
             ev.put("expected", e.expected());
             ev.put("actual", e.actual());
             fail(row, req, requester, "precondition_failed", e.getMessage(), ev, true);
+            return;
+        } catch (RemediationFailedException e) {
+            Map<String, Object> ev = new LinkedHashMap<>(e.detail());
+            fail(row, req, requester, e.kind(), e.getMessage(), ev, true, e.events());   // the adapter already compensated
             return;
         } catch (RemediationUnavailableException e) {
             retryOrFail(row, e.getMessage(), "remediation_unavailable");
@@ -252,7 +262,7 @@ public class ActionExecutor {
         done.put("attempts", row.attempts());
         done.put("note", "action " + actionId + " (" + action + " on " + target + ") executed for " + requester.actor()
                 + (approver == null ? "" : ", approved by " + approver) + ": " + summary(outcome));
-        finalizeRow(row, requester, plan, done, true);
+        finalizeRow(row, requester, plan, done, true, outcome.events());
         if (autoVerify && lifecycle.state(row.incidentId()).status() == IncidentStatus.VERIFYING) {
             verification.autoVerify(row.incidentId());      // R6: the platform re-measures; nobody has to vouch for the recovery
         }
@@ -281,7 +291,8 @@ public class ActionExecutor {
         }
         ActionCommand cmd = ChangePlanner.inverse(snap.datasetId(), executed.payload().path("target").asText(), actionId,
                 executed.payload().path("action").asText(), applied, executed.payload().path("marker").asBoolean(false),
-                row.idempotencyKey(), requester.actor(), clock.now());
+                row.idempotencyKey(), requester.actor(), clock.now()).withContext(new RemediationContext(incidentId, null,
+                executed.payload().path("plan_id").asText(null), req.payload().path("reason").asText(null), null, false, Map.of()));
         health.requireWritable();
         RemediationOutcome outcome;
         try {
@@ -294,6 +305,9 @@ public class ActionExecutor {
             ev.put("actual", e.actual());
             fail(row, req, requester, "precondition_failed", e.getMessage() + " The value was changed after the action, so it is "
                     + "not restored over that change.", ev, false);
+            return;
+        } catch (RemediationFailedException e) {
+            fail(row, req, requester, e.kind(), e.getMessage(), new LinkedHashMap<>(e.detail()), false, e.events());
             return;
         } catch (RemediationUnavailableException e) {
             retryOrFail(row, e.getMessage(), "remediation_unavailable");
@@ -313,20 +327,21 @@ public class ActionExecutor {
         done.put("executed_by", workerId);
         done.put("attempts", row.attempts());
         done.put("note", "action " + actionId + " undone for " + requester.actor() + ": " + summary(outcome));
-        finalizeRow(row, requester, null, done, false);
+        finalizeRow(row, requester, null, done, false, outcome.events());
     }
 
     // --------------------------------------------------------------------------------------------- recording
 
     /** The audit event, the status move and the outbox row in one transaction; skipped if the row was finalized already. */
-    private void finalizeRow(OutboxRepository.Row row, Actor requester, JsonNode plan, Map<String, Object> payload, boolean apply) {
+    private void finalizeRow(OutboxRepository.Row row, Actor requester, JsonNode plan, Map<String, Object> payload, boolean apply,
+            List<RemediationEvent> remediationEvents) {
         tx.executeWithoutResult(s -> {
             incidents.lockRow(row.incidentId());
             if (!outbox.isOpen(row.id())) {
                 return;                          // a worker that took over after our lease ran out already recorded this
             }
             Snapshot cur = lifecycle.state(row.incidentId());
-            List<Step> steps = new ArrayList<>();
+            List<Step> steps = new ArrayList<>(remediationSteps(remediationEvents));   // pr_opened ... sync_applied come first
             String type = apply ? EventTypes.ACTION_EXECUTED : EventTypes.ACTION_UNDONE;
             if (apply && cur.status() == IncidentStatus.EXECUTING && plan != null
                     && remaining(row.incidentId(), plan, payload.get("action_id").toString()).isEmpty()) {
@@ -342,6 +357,12 @@ public class ActionExecutor {
     /** A failure that trying again cannot fix: recorded with its reason and evidence; an execution then goes to a person. */
     private void fail(OutboxRepository.Row row, EventLog.Stored req, Actor requester, String kind, String reason,
             Map<String, Object> evidence, boolean escalate) {
+        fail(row, req, requester, kind, reason, evidence, escalate, List.of());
+    }
+
+    /** As above; {@code before} are the facts the adapter produced on the way (pr_opened, ci_failed, remediation_compensated ...). */
+    private void fail(OutboxRepository.Row row, EventLog.Stored req, Actor requester, String kind, String reason,
+            Map<String, Object> evidence, boolean escalate, List<RemediationEvent> before) {
         tx.executeWithoutResult(s -> {
             incidents.lockRow(row.incidentId());
             if (!outbox.isOpen(row.id())) {
@@ -364,7 +385,7 @@ public class ActionExecutor {
             boolean toPerson = escalate && cur.status() == IncidentStatus.EXECUTING;
             p.put("note", "action " + row.actionId() + " was not " + (OutboxRepository.UNDO.equals(row.kind()) ? "undone" : "applied")
                     + " (" + kind + "): " + reason + (toPerson ? " Handed to a person." : ""));
-            List<Step> steps = new ArrayList<>();
+            List<Step> steps = new ArrayList<>(remediationSteps(before));
             steps.add(Step.event(EventTypes.ACTION_FAILED, p));
             if (toPerson) {
                 Map<String, Object> ep = new LinkedHashMap<>();
@@ -432,6 +453,25 @@ public class ActionExecutor {
             m.put("fields", c.fields());
         });
         return m;
+    }
+
+    /** The adapter's facts as history events, in the order they happened; each keeps its own time. */
+    private static List<Step> remediationSteps(List<RemediationEvent> list) {
+        List<Step> steps = new ArrayList<>();
+        for (RemediationEvent e : list) {
+            Map<String, Object> p = new LinkedHashMap<>(e.payload());
+            p.put("happened_at", String.valueOf(e.at()));
+            steps.add(Step.event(e.type(), p));
+        }
+        return steps;
+    }
+
+    private static Map<String, Object> evidenceOf(Optional<CauseFieldsReader.Cause> cause) {
+        if (cause.isEmpty() || cause.get().evidence() == null || cause.get().evidence().isMissingNode()) {
+            return Map.of();
+        }
+        return JSON.convertValue(cause.get().evidence(), new com.fasterxml.jackson.core.type.TypeReference<LinkedHashMap<String, Object>>() {
+        });
     }
 
     private static String summary(RemediationOutcome o) {

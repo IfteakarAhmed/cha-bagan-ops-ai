@@ -1,5 +1,7 @@
 import { useState } from 'react'
 import { setRole } from './api'
+import { AgentProvider } from './components/agent/AgentContext'
+import { KillSwitchBanner } from './components/agent/KillSwitchBanner'
 import { DashboardPage } from './components/dashboard/DashboardPage'
 import { IncidentDetail } from './components/incidents/IncidentDetail'
 import { IncidentList } from './components/incidents/IncidentList'
@@ -36,8 +38,12 @@ export default function App() {
   }
 
   return (
+    <AgentProvider>
     <div className="min-h-screen text-slate-100">
-      <TopBar role={role} onRole={changeRole} />
+      <div className="sticky top-0 z-30">
+        <TopBar role={role} onRole={changeRole} />
+        <KillSwitchBanner />
+      </div>
       <nav className="flex gap-1 border-b border-white/[0.07] bg-slate-950/45 px-6 backdrop-blur-md">
         {TABS.map((t) => {
           const active = t === tab
@@ -80,5 +86,6 @@ export default function App() {
         {tab === 'SLO config' && <SloConfigPage />}
       </main>
     </div>
+    </AgentProvider>
   )
 }
