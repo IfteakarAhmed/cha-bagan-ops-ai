@@ -11,7 +11,7 @@ Two Maven modules. `core/` is pure Java 21: domain rules and the ports. `app/` i
 
 - **Driven ports** (interfaces in `core`): `core/.../observe/` (`MetricsQuery`, `LogQuery`, `TraceQuery`, `ChangeEventSource`, `Clock`), `core/.../remediation/Remediation.java`,
   `core/.../agent/AiReasoner.java`, `core/.../notify/Notification.java`, `core/.../audit/AuditStore.java`. **Driving port:** `core/.../incident/IncidentCommand.java`.
-- **Adapters** (in `app`): `app/.../store/Fixture{Metrics,Log,Trace}Query.java`, `FixtureChangeEventSource.java`, `app/.../remediation/SimulatedClusterRemediation.java`,
+- **Adapters** (in `app`): `app/.../store/Fixture{Metrics,Log,Trace}Query.java`, `FixtureChangeEventSource.java`, `app/.../remediation/SimulatedClusterRemediation.java`, `app/.../remediation/git/GitRemediationAdapter.java`,
   `app/.../agent/{RulesReasoner,LlmReasoner}.java` (selected by `ReasonerSelector`; `fault` is the third reasoner mode in `config/agent.yaml`), `app/.../notify/RecordingNotification.java`, `app/.../store/EventLogAuditStore.java`.
 - **Adapter choice is configuration:** `ops.remediation.adapter` (read on every call by `RemediationSelector`), `reasoning.adapter` in `config/agent.yaml`.
 - **Enforcement:** `app/src/test/java/com/chabagan/ops/app/ArchitectureTest.java` (ArchUnit, one rule per test) fails the build if a class in `com.chabagan.ops.core..` depends on Spring, JDBC or a database library,
@@ -19,7 +19,7 @@ Two Maven modules. `core/` is pure Java 21: domain rules and the ports. `app/` i
 
 ## Consequences
 - Rules (SLI, attribution, ladder, gate, verification) are unit-tested without a database (`core/src/test/`).
-- A second adapter for a port is additive. Today the telemetry ports have **only fixture adapters**; `Remediation` has only the simulated cluster. "Swap an adapter at runtime" is a design property, demonstrated only by the reasoner selector and the remediation selector, not for live telemetry.
+- A second adapter for a port is additive. Today the telemetry ports have **only fixture adapters**; `Remediation` has two (simulated cluster, default; git sandbox with a simulated controller, ADR 0004). "Swap an adapter at runtime" is a design property, demonstrated only by the reasoner selector and the remediation selector, not for live telemetry.
 - The forbidden-package lists name well-known libraries; they are not a proof that no other dependency could slip in.
 - The event log is reached through `app/.../store/EventLog.java`; `AuditStore` is a thin port over it.
 

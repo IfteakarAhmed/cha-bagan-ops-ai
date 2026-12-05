@@ -25,7 +25,7 @@ Attribution, the ladder, the safety chain and verification run identically with 
 - The decisions a judge sees are reproducible: same data and config give the same attribution, plan and gate verdict, with or without a model.
 - The model's value is limited to wording and a second opinion; a weak local 7B model cannot hurt, only add `NEEDS_REVIEW` flags or be rejected.
 - Pattern-based input flagging misses differently worded injections. They are still never executed, because nothing reads instructions from text. Tested: scenario Q (`AgentInjectionScenarioTest`).
-- Not built: a UI for the agent, autonomy and kill-switch endpoints; a wall-clock budget; a recorded live run against the local model (`scripts/live-llm-run.sh` exists to make one).
+- Not built: a wall-clock budget; a recorded live run against the local model (`scripts/live-llm-run.sh` exists to make one).
 - A guard that is code needs a test per guard; a prompt-only rule would need none and prove nothing.
 
 ## Alternatives

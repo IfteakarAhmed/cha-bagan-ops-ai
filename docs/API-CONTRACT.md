@@ -454,8 +454,7 @@ the full `payload`. The log is append-only; the `incidents` row is a cache of th
 
 ## 8. Known limits
 
-- The only Remediation adapter is the simulated cluster (Postgres); the Git pull-request adapter and saga compensation in reverse order come with P15. Switching adapters
-  is configuration (`ops.remediation.adapter`), read on every call, but there is no second adapter to switch to yet.
+- Two Remediation adapters: the simulated cluster (Postgres, default) and the Git adapter (B5, see below and `docs/GIT-REMEDIATION.md`). Switching is configuration (`ops.remediation.adapter` / `REMEDIATION_ADAPTER`), read on every call. The GitOps controller in git mode is simulated, and the saga runs inside one outbox command.
 - The simulated cluster is seeded from configuration revisions only; an object with no revision starts empty. Rungs that do not restore a previous value write a labelled marker field.
 - An undo does not move the incident status, and does not invalidate a recorded verification (P9 decides that).
 - A worker killed between applying and recording leaves the effect without its audit event until a worker re-claims the row (lease, default 30 s); the audit event is then written, not the effect.

@@ -9,22 +9,22 @@ indicator recovered, and only then lets a human close the incident. Every decisi
 > **Read this first.** The input is the organizers' fixtures replayed into Postgres, not live telemetry. Attribution is
 > deterministic rules. The default reasoner is `rules`: **no language model answers in the default setup.** A local model
 > (`qwen2.5:7b-instruct` via Ollama) can be switched on with `adapter: llm` for three advisory readings that never decide; see [AI approach](#ai-approach).
-> The fix is applied to a **simulated** cluster (Postgres tables); **no Git or GitOps remediation exists**. Scenario A's "recovered" numbers are a labelled
+> By default the fix is applied to a **simulated** cluster (Postgres tables). With `REMEDIATION_ADAPTER=git` it is a real revert, pull request, CI check and merge in a local sandbox git repository, and the GitOps controller that syncs it is **simulated** (see [Git remediation](#git-remediation)). Scenario A's "recovered" numbers are a labelled
 > simulated profile, because the fixture has no data after the change. The operator console (`frontend/`) covers the incident flow only. See [Known limitations](#known-limitations)
 > and the claim-by-claim table in [docs/RULES-OF-EVIDENCE.md](docs/RULES-OF-EVIDENCE.md).
 
 Pipeline: Collect → Observe → Correlate → Attribute → Decide → Remediate → Verify → Learn. Built here: replay, SLI/burn, attribution,
 blast radius and severity, ladder and safety gate, queued execution, verification, closure, and a one-call agent with guardrails.
-Not built: live telemetry adapters, Git/PR remediation, the Part II telemetry stack wiring, multi-instance (R17), Learn (R14), and console screens for the agent, autonomy and kill-switch endpoints.
+Not built: live telemetry adapters, a hosted Git service or real GitOps controller, the Part II telemetry stack wiring, multi-instance (R17) and Learn (R14).
 
 ### Status labels used in this repo
 
 | Label | Meaning |
 |---|---|
-| **implemented** | The code exists and runs here. It says nothing about whether the data is real. |
+| **implemented** | The code exists and runs here. It says nothing about whether the data is real. Git remediation is *implemented (git)* with the controller *simulated*. |
 | **simulated** | The effect or number comes from a stand-in (simulated cluster, labelled verification profile, long-window assumption). |
 | **measured** | Computed from stored observations (replayed fixture rows), not assumed. |
-| **proposed** | Designed or allowlisted, not built, or built but never run the way the claim implies. |
+| **proposed** | Designed but not built, or built but never run the way the claim implies. |
 
 ## Architecture in six lines (all ADRs in [docs/adr/](docs/adr/))
 
@@ -70,7 +70,7 @@ Truncates events, incidents, datasets, outbox and the simulated cluster (role `p
 
 ## Scenarios A-H: results
 
-Readings from `fixtures/corrected/` (statement Section 17), recorded by `scripts/sweep.sh` on 2026-12-05 and written up in [docs/RULES-OF-EVIDENCE.md](docs/RULES-OF-EVIDENCE.md) ("Measured results").
+Readings from `fixtures/corrected/` (statement Section 17), recorded by `scripts/sweep.sh` on 2026-12-05 (145 passed, 0 failed, in both `simulated` and `git` mode) and written up in [docs/RULES-OF-EVIDENCE.md](docs/RULES-OF-EVIDENCE.md) ("Measured results").
 **I did not re-run the sweep while writing this README**; numbers below are copied from that record and the expected values in `tests/acceptance/cases-part1.json`. Re-run `scripts/sweep.sh` against a live API to reproduce.
 
 | Scenario | What the platform reports | Label |
@@ -82,7 +82,7 @@ Readings from `fixtures/corrected/` (statement Section 17), recorded by `scripts
 | **E** One pod crashed | SEV-2, the crashed pod is named, the service is listed as not the cause, burn 0.4×, no tier fires. | measured |
 | **F** Human just changed it | Plan **held** (human changed it 22 min earlier, declared emergency commit); execution without approval = `409 RECENT_HUMAN_CHANGE`; nothing executed. | implemented |
 | **G** Two controllers fight | Plan **refused and escalated** by `self_heal_owner` (Argo CD self-heal would revert it). Flap high end 14.2% computed; the low end is reported as not computable. | implemented |
-| **H** Remediation fails | Attributed (`DestinationRule/ledger-service`, `maxConnections` 0→20). Rollback applied to the simulated cluster, verification **measured**: 18,000 of 18,000 still failing, `NOT_RECOVERED`; one plan, one action, one escalation with evidence bundle; no retry loop. | verification: measured; the fix: simulated |
+| **H** Remediation fails | Attributed (`DestinationRule/ledger-service`, `maxConnections` 0→20). Rollback applied (simulated cluster by default; real revert and merge with the git adapter), verification **measured**: 18,000 of 18,000 still failing, `NOT_RECOVERED`; one plan, one action, one escalation with evidence bundle; no retry loop. | verification: measured; the fix: simulated |
 
 Advanced scenarios I-R: Q (prompt injection in a commit and a log line) is covered end to end by a test and flagged, not followed; R replays recorded model faults. I-P attributions were not reviewed against expected outcomes. See [docs/RULES-OF-EVIDENCE.md](docs/RULES-OF-EVIDENCE.md).
 
@@ -147,6 +147,22 @@ says `method: "simulated"`; closure only by a role that may close.
 Other scenarios that run through the same API (observed or covered by tests): B–E attribution and impact, **F** (plan held: a person changed the object 22 min earlier and the commit is an emergency change),
 **G** (plan refused and escalated: Argo CD self-heal would revert the change). See limitations for H and the advanced scenarios.
 
+## Git remediation
+
+Label: **implemented (git)**, controller **simulated**. Default adapter is `simulated`; `REMEDIATION_ADAPTER=git` (property `ops.remediation.adapter`, read on every call) switches to the git adapter. Settings: `config/gitops.yaml`. Details: [docs/GIT-REMEDIATION.md](docs/GIT-REMEDIATION.md), [ADR 0004](docs/adr/0004-remediation-avoids-fighting-gitops.md).
+
+An approved `roll_back` becomes: sandbox repository `managed-config/<dataset>/` (git-ignored) → branch `revert/<incident>-<short-hash>` + `git revert` → pull request record (`git_prs`) → CI (`scripts/managed-config-ci.py`: schema, bounds, secrets) → merge → simulated controller sync → verification. Any failure after the branch exists compensates (revert the merge, close the PR, delete the branch) and escalates the incident. Read it with `GET /incidents/{id}/remediation`.
+
+```bash
+./mvnw -q package -DskipTests                  # the demo needs the jar and Postgres up (docker compose up -d db)
+scripts/git-remediation-demo.sh                # happy path: prints the PR (id, branch, diff), CI result, sync event
+scripts/git-remediation-demo.sh --fail-ci      # CI fails -> compensation -> incident ESCALATED
+```
+
+The script **wipes the database** (`POST /admin/reset`) and the `managed-config/` sandbox, starts its own API on 8021 and worker on 8023 with `REMEDIATION_ADAPTER=git`, and stops them on exit. It also needs `jq`, `curl`, `git`, `python3` and JDK 21. To use git mode in the normal setup, start the API and the worker with `REMEDIATION_ADAPTER=git` in their environment.
+
+Recorded in `docs/GIT-REMEDIATION.md` (not re-run by me for this README): `./mvnw verify` green with 117 core and 238 app tests, and the A-H sweep (`scripts/sweep.sh`, run 2026-12-05) at **145 passed, 0 failed in both `simulated` and `git` mode**. In git mode A still reports verification `simulated: RECOVERED` (no post-fix data in the fixture) and H `measured: NOT_RECOVERED`.
+
 ## Before a live demo
 
 Tick these in order; each one catches a failure that has already happened in rehearsal.
@@ -159,7 +175,7 @@ Tick these in order; each one catches a failure that has already happened in reh
 - [ ] Role selector on **SRE on call**. Browser at a size where the guided card and the *Show details* panels are visible.
 - [ ] Rehearse once end to end (*Run scenario A end to end* → Propose plan → Approve fix → Run fix → Close), then reset again.
 - [ ] Git remediation (optional): start API and worker with `REMEDIATION_ADAPTER=git` (see [docs/GIT-REMEDIATION.md](docs/GIT-REMEDIATION.md)); `scripts/git-remediation-demo.sh` shows the pull request, CI and sync. Default stays `simulated`.
-- [ ] Have the curl backup in [docs/DEMO-SCRIPT.md](docs/DEMO-SCRIPT.md) open in a terminal, and be ready to say: replayed fixtures, rules not a model, simulated cluster, simulated verification for A.
+- [ ] Have the curl backup in [docs/DEMO-SCRIPT.md](docs/DEMO-SCRIPT.md) open in a terminal, and be ready to say: replayed fixtures, rules not a model, simulated cluster by default (or a local git sandbox with a simulated controller), simulated verification for A.
 
 ## Ingest and replay
 
@@ -174,11 +190,12 @@ All endpoints, error codes and event types: [docs/API-CONTRACT.md](docs/API-CONT
 | Path | What |
 |---|---|
 | `core/` | Pure domain: `slo`, `attribution`, `impact`, `incident` (state machine, roles, projection fold), `remediation` (ladder), `safety` (guards), `verify`, `agent` (guardrails, reasoner port), `observe` (ports) |
-| `app/` | Spring: `api` (controllers, error catalogue), `ingest` (fixture ACL, clock), `store` (event log, outbox, fixture query adapters), `worker`, `agent`, `remediation` (simulated cluster), `incident`, `safety`, `slo`, `attribution`, `impact` |
+| `app/` | Spring: `api` (controllers, error catalogue), `ingest` (fixture ACL, clock), `store` (event log, outbox, fixture query adapters), `worker`, `agent`, `remediation` (simulated cluster; `git/` adapter), `incident`, `safety`, `slo`, `attribution`, `impact` |
 | `app/src/main/resources/db/migration/` | Flyway `V1`–`V9` |
 | `config/` | `slo`, `attribution`, `impact`, `ladder`, `safety`, `verification`, `agent`, `roles`, `directory` YAML; re-read when the file changes |
 | `fixtures/`, `tests/acceptance/` | Organizer scenarios and expected numbers (`fixtures/corrected/` is the reading we use) |
 | `frontend/` | React + Vite + Tailwind operator console: Dashboard, Scenario Runner, Services, Incidents (Guided and Expert views, plan and safety gate, history), SLO config. `src/api.ts` is the only code that talks to the backend; `src/mocks/` is the mock transport |
+| `app/.../remediation/` | `SimulatedClusterRemediation` (default) and `git/` (`GitRemediationAdapter`, CI runner, simulated `GitOpsController`, PR store); `config/gitops.yaml` |
 | `stack/`, `tools/` | Organizer-provided telemetry stack, nginx template and fixture scripts; not wired into the app |
 | `docs/` | `API-CONTRACT.md` (endpoints, errors, events), `IMPACT.md`, `statement.md`, ADRs, evidence table, demo script |
 
@@ -213,14 +230,14 @@ Not written: a chaos test of Collector/LLM outages, a regenerated-seed run (`too
 
 ## Known limitations
 
-- **The operator console covers the incident flow, not the agent.** It has no screens for `POST /incidents/{id}/agent/run`, `PUT /incidents/{id}/autonomy`, the kill switch (`/agent/kill-switch`), action undo, plan editing, a trajectory replay or a calibration page; use the API for those. Some panels are labelled `mock` even against the real API: the dashboard's worker, outbox-queue and action counters have no endpoint behind them. The header's AI indicator reads `checks.ai` from `/readyz`, which the API does not report, so it shows unknown. Plain `npm run dev` is **mock mode** (see Run).
+- **The operator console** covers the incident flow and, in `frontend/src/components/agent/`, an agent panel (agent run, autonomy level, kill switch, AI readings). It has no screens for action undo, plan editing, a trajectory replay or a calibration page; use the API for those. I did not run the console while writing this. Some panels are labelled `mock` even against the real API: the dashboard's worker, outbox-queue and action counters have no endpoint behind them. The header's AI indicator reads `checks.ai` from `/readyz`, which the API does not report, so it shows unknown. Plain `npm run dev` is **mock mode** (see Run).
 - **Fixtures only.** Every telemetry port has a fixture adapter and nothing else. No Prometheus, Loki or Tempo adapter; `stack/` is not connected to the app.
 - **Attribution is rules** (`config/attribution.yaml`), and the operator wording is templates. Where the evidence is thin it declines (`NEEDS_REVIEW`) rather than guesses. D is declined by design (retries are an amplifier, no flagged cause). H is attributed and Q reaches attribution through derived revisions (per the evidence record); the advanced scenarios I-P were not reviewed against expected outcomes.
-- **Remediation is simulated** (`app/.../remediation/SimulatedClusterRemediation.java`, Postgres tables `sim_objects`, `sim_changes`). **Git remediation is not built**: there is no git-PR adapter, nothing opens a pull request (`open_revert_pr` is only allowlisted at L1), no sync confirmation, no saga compensation. What exists is the refusal side: the safety gate refuses or holds a direct fix when a self-healing controller or a recent human change is in the facts ([ADR 0004](docs/adr/0004-remediation-avoids-fighting-gitops.md)).
+- **Remediation defaults to simulated** (`SimulatedClusterRemediation`, Postgres tables `sim_objects`, `sim_changes`). **Git remediation is implemented** (`REMEDIATION_ADAPTER=git`) against a local sandbox repository, but: the GitOps controller is a simulated pointer file, not Argo CD; the repository is local, not a hosted Git service; cluster rungs that only write a marker (retry, refresh, circuit-break, quarantine) stay on the simulated cluster even in git mode; the saga is **one outbox command** with durable PR state (resumable), not separate outbox rows; fixture commit ids are not git hashes, so each is stored as a `Fixture-Commit:` trailer and an `fx/<id>` tag and resolved by the adapter. The self-heal and human-change facts the gate uses still come from fixture context, not a live feed ([ADR 0004](docs/adr/0004-remediation-avoids-fighting-gitops.md)).
 - **Verification in scenario A is simulated**: the fixture holds no requests after the change, so the labelled profile in `config/verification.yaml` supplies burn 0.2×. The measured path is unit-tested in `core/` and is exercised end to end by scenario H (see the table above).
 - **Default reasoner is `rules`.** The `llm` adapter (OpenAI-compatible HTTP, three advisory tasks, circuit breaker) is tested against a stub server but has **never been run against a live provider**; with no key it falls back to `rules` and says so on `GET /agent/status`. Only `LLM_API_KEY` from `.env.example` is read; the other `LLM_*` variables there are unused (provider, model and URL come from `config/agent.yaml`).
 - **Single API instance, single worker.** Multi-instance (R17), two API instances behind nginx, and killing one mid-incident are not done. `SKIP LOCKED` and leases are implemented and tested with simulated workers inside one JVM, not shown across processes.
-- **Not built:** R7 (own telemetry), R8 (72 h evaluator, OpenSLO export), R9–R10 live correlation and the advanced scenarios I–P, R11–R12 saga and git remediation, R13, R14 (calibration, learning), approval timeout, plan editing, mid-run take-over, wall-clock agent budget (see `docs/API-CONTRACT.md` §8 and "C2").
+- **Not built:** R7 (own telemetry), R8 (72 h evaluator, OpenSLO export), R9–R10 live correlation and the advanced scenarios I–P, R12 hold-period and flap detection after recovery, R13, R14 (calibration, learning), approval timeout, plan editing, mid-run take-over, wall-clock agent budget (see `docs/API-CONTRACT.md` §8 and "C2").
 - **Gaps in the contract:** `PUT /slo` is not role-gated; there is no authentication (roles come from a header); severity is not recomputed after a human correction; one incident per dataset and service.
 - **`PLAN.md` checklist is partly stale** (several slices done in code are still unticked). The commits and this README are the better guide.
 - `POST /admin/reset` truncates the event store, incidents, datasets, outbox and simulated cluster. It is for local demos.
