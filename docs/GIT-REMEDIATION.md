@@ -1,6 +1,6 @@
 # Git remediation (slice B5)
 
-Switch: `REMEDIATION_ADAPTER=git` (property `ops.remediation.adapter: git`; default `simulated`). Read on every call. All settings: `config/gitops.yaml`.
+Switch: `REMEDIATION_ADAPTER=git` (property `ops.remediation.adapter: git`; default `git` in `application.yml`; tests pin `simulated`). Read on every call. All settings: `config/gitops.yaml`.
 
 | Part | Label |
 |---|---|

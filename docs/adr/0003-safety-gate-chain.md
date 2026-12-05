@@ -1,4 +1,4 @@
-# ADR 0004: A configured chain of eight guards stands between every plan and every action
+# ADR 0003: The safety gate is a configured chain of guards
 
 Status: accepted.
 
@@ -20,9 +20,9 @@ The costliest failure for an incident commander is a confident wrong action: und
 - A guard only changes an action whose target equals the cause's object; it never matches the nearest name.
 - Conservative by default: scenario A's `roll_back` is held because the radius is SERVICE_WIDE (limit CANARY_SUBSET) and `roll_back` needs L2 while incidents start at L1. Operators must approve even a correct fix.
 - The "controller" and "human principal" facts come from the fixture's `context` (`controllers`, `human_principals`); with live data that wiring does not exist yet.
-- Only a simulated cluster is behind the gate; GitOps-aware execution (revert PR, sync confirmation) is not built.
+- Behind the gate sit two adapters (ADR 0004): the simulated cluster and the git adapter (default) (revert PR, CI, merge, simulated controller sync, compensation). The controller and human facts still come from the fixture `context`, not a live feed.
 
-## Alternatives considered
+## Alternatives
 - **One policy function with if/else.** Fine for three rules, unreadable and unexplainable for eight; no per-guard reason or test.
 - **Ask the model whether an action is safe.** Rejected: not deterministic and can be talked out of it (prompt injection); guardrails are code.
 - **Approval-only (everything needs a human).** Safe, but then the platform proposes and never acts, and cannot tell a routine retry from a risky rollback.
