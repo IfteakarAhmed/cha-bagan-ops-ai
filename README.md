@@ -2,7 +2,7 @@
 
 **An agentic incident commander for a service mesh: it finds the change that broke production, proposes the least invasive fix, and knows when *not* to act.**
 
-Team **Cosmic Quartet** · Metropolitan University AI Builders Hackathon 2026 · challenge CHA-BAGAN OPS AI · freeze commit: `FREEZE_HASH`
+Team **Cosmic Quartet** · Metropolitan University AI Builders Hackathon 2026 · challenge CHA-BAGAN OPS AI · freeze commit: `12823b0`
 
 **In 30 seconds.** Payments start failing at 02:05. The platform measures the user-visible error rate and SLO burn from request data (A: 4,260 of 30,000 failed, burn 142×), names the cause with evidence (a `DestinationRule` whose connection-pool limits were cut, one commit), and plans a fix from an ordered ladder that never starts with a restart. Eight safety guards then decide: run, hold for a person, or refuse. An approved fix is applied as a **revert pull request in a real local git repository with CI checks**, through a queue and a separate worker. The platform re-measures whether the indicator recovered and only a human can close the incident. Every decision is an append-only history event. A language model is optional and advisory: the deterministic rules decide.
 
@@ -425,6 +425,6 @@ TODO (team): add screenshots to `docs/img/` and link them here. None are committ
 ## Team and notices
 
 - **Team Cosmic Quartet**: TODO (team): four member names and roles.
-- Freeze commit: `FREEZE_HASH` (TODO: fill after the freeze).
+- Freeze commit: `12823b0` (code frozen here; tag `freeze-final` adds only the freeze record). Evidence: [docs/evidence/FREEZE.md](docs/evidence/FREEZE.md).
 - **License:** no `LICENSE` file is present in the repository. TODO (team): add one if required.
 - Notice: the problem statement (`docs/statement.md`), fixtures, `stack/`, `tools/` and `tests/` cases come from the hackathon organizers; the platform code is the team's own work.
