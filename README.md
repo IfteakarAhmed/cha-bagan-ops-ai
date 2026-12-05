@@ -7,24 +7,33 @@ the fix when a safety rule says a person must decide**, applies it through a que
 indicator recovered, and only then lets a human close the incident. Every decision is an append-only history event.
 
 > **Read this first.** The input is the organizers' fixtures replayed into Postgres, not live telemetry. Attribution is
-> deterministic rules. The default reasoner is `rules`: **no language model answers in the default setup.** A language model
-> can be switched on (`adapter: llm`, key from `LLM_API_KEY`) for three advisory readings that never decide; see [AI approach](#ai-approach). The fix is
-> executed against a simulated cluster. Scenario A's "recovered" numbers are a labelled simulated profile, because the
-> fixture has no data after the change. The operator console (`frontend/`) is real but covers the incident flow only. See [Known limitations](#known-limitations)
+> deterministic rules. The default reasoner is `rules`: **no language model answers in the default setup.** A local model
+> (`qwen2.5:7b-instruct` via Ollama) can be switched on with `adapter: llm` for three advisory readings that never decide; see [AI approach](#ai-approach).
+> The fix is applied to a **simulated** cluster (Postgres tables); **no Git or GitOps remediation exists**. Scenario A's "recovered" numbers are a labelled
+> simulated profile, because the fixture has no data after the change. The operator console (`frontend/`) covers the incident flow only. See [Known limitations](#known-limitations)
 > and the claim-by-claim table in [docs/RULES-OF-EVIDENCE.md](docs/RULES-OF-EVIDENCE.md).
 
 Pipeline: Collect → Observe → Correlate → Attribute → Decide → Remediate → Verify → Learn. Built here: replay, SLI/burn, attribution,
 blast radius and severity, ladder and safety gate, queued execution, verification, closure, and a one-call agent with guardrails.
-An operator console (React) drives the incident flow from scenario replay to closure. Not built: live telemetry adapters, GitOps/PR remediation, the Part II telemetry stack wiring, multi-instance (R17), Learn (R14), and UI for the agent, autonomy and kill-switch endpoints.
+Not built: live telemetry adapters, Git/PR remediation, the Part II telemetry stack wiring, multi-instance (R17), Learn (R14), and console screens for the agent, autonomy and kill-switch endpoints.
 
-## Architecture in six lines
+### Status labels used in this repo
+
+| Label | Meaning |
+|---|---|
+| **implemented** | The code exists and runs here. It says nothing about whether the data is real. |
+| **simulated** | The effect or number comes from a stand-in (simulated cluster, labelled verification profile, long-window assumption). |
+| **measured** | Computed from stored observations (replayed fixture rows), not assumed. |
+| **proposed** | Designed or allowlisted, not built, or built but never run the way the claim implies. |
+
+## Architecture in six lines (all ADRs in [docs/adr/](docs/adr/))
 
 1. `core/` is pure Java 21 (domain, ports, rules); `app/` is Spring Boot 3 (REST, JDBC, adapters). One jar, two profiles: `api` and `worker`. [ADR 0001](docs/adr/0001-hexagonal-architecture.md)
 2. Postgres 16 holds an append-only `events` table (source of truth) plus projections, replayed fixture observations, an outbox and the simulated cluster. [ADR 0002](docs/adr/0002-event-sourcing.md)
 3. Fixtures enter through an anti-corruption layer (`app/ingest`) and are read through the `MetricsQuery` / `LogQuery` / `TraceQuery` / `ChangeEventSource` ports (fixture adapters only).
 4. Attribution, impact, ladder, gate and verification are pure functions of stored data plus `config/*.yaml`; nothing names a scenario or an ID.
-5. `POST …/actions` only queues (event + outbox row + idempotency row in one transaction); the worker claims with `SKIP LOCKED` and applies. [ADR 0003](docs/adr/0003-outbox-worker-idempotency.md)
-6. Eight guards run in a configured order before every plan and action ([ADR 0004](docs/adr/0004-safety-gate-chain.md)); recovery is re-measured, never assumed ([ADR 0005](docs/adr/0005-verification-by-remeasurement.md)).
+5. `POST …/actions` only queues (event + outbox row + idempotency row in one transaction); the worker claims with `SKIP LOCKED` and applies. [ADR 0002](docs/adr/0002-event-sourcing.md)
+6. Eight guards run in a configured order before every plan and action ([ADR 0003](docs/adr/0003-safety-gate-chain.md)); recovery is re-measured, never assumed ([ADR 0002](docs/adr/0002-event-sourcing.md)). Remediation avoids fighting GitOps ([ADR 0004](docs/adr/0004-remediation-avoids-fighting-gitops.md)); guardrails live outside the model ([ADR 0005](docs/adr/0005-guardrails-outside-the-model.md)). Diagrams: [docs/C4.md](docs/C4.md).
 
 ## Prerequisites
 
@@ -35,21 +44,47 @@ An operator console (React) drives the incident flow from scenario replay to clo
 export JAVA_HOME=$(/usr/libexec/java_home -v 21)   # macOS; on Linux point JAVA_HOME at a JDK 21
 ```
 
-## Quick start from a fresh clone
+## Quick start: five commands
 
-Four terminals, repository root, JDK 21 (see Prerequisites). Details and options follow in *Run*.
+Repository root, JDK 21 and Docker (see Prerequisites). Commands 3-5 each need their own terminal.
 
 ```bash
-git clone https://github.com/IfteakarAhmed/cha-bagan-ops-ai.git && cd cha-bagan-ops-ai
-export JAVA_HOME=$(/usr/libexec/java_home -v 21)                  # macOS; Linux: your JDK 21 path
-cp .env.example .env && docker compose up -d db                   # terminal 1: Postgres 16 on :5433
-./mvnw -q package -DskipTests                                     # builds app/target/app-0.1.0-SNAPSHOT.jar (tests are skipped)
-java -jar app/target/app-0.1.0-SNAPSHOT.jar --spring.profiles.active=api      # terminal 2: API on :8001
-java -jar app/target/app-0.1.0-SNAPSHOT.jar --spring.profiles.active=worker   # terminal 3: worker
-cd frontend && npm ci && VITE_USE_MOCKS=false VITE_API_BASE=http://localhost:8001 npm run dev   # terminal 4: console on :5173
+export JAVA_HOME=$(/usr/libexec/java_home -v 21) && cp .env.example .env && docker compose up -d db   # 1. Postgres 16 on :5433
+./mvnw -q package -DskipTests                                                                       # 2. builds app/target/app-0.1.0-SNAPSHOT.jar
+java -jar app/target/app-0.1.0-SNAPSHOT.jar --spring.profiles.active=api                            # 3. API on :8001
+java -jar app/target/app-0.1.0-SNAPSHOT.jar --spring.profiles.active=worker                         # 4. worker (applies queued actions)
+cd frontend && npm ci && VITE_USE_MOCKS=false VITE_API_BASE=http://localhost:8001 npm run dev       # 5. console on :5173
 ```
 
-Then open http://localhost:5173 and follow the demo path below.
+Open http://localhost:5173, then *Scenario Runner → Run scenario A end to end* (demo path below). The two `java -jar` commands need the `export JAVA_HOME` from command 1 in their shell.
+I wrote these five from the existing Run section and the Maven/compose files; I did not execute them while writing this README.
+
+## Reset
+
+```bash
+curl -s -XPOST localhost:8001/admin/reset -H 'X-Actor: demo' -H 'X-Role: platform_engineer'
+```
+
+Truncates events, incidents, datasets, outbox and the simulated cluster (role `platform_engineer` holds the `reset` permission). It is for local demos; reload the console afterwards so no old `INC-0001` is shown.
+`docker compose down -v` additionally drops the database volume.
+
+## Scenarios A-H: results
+
+Readings from `fixtures/corrected/` (statement Section 17), recorded by `scripts/sweep.sh` on 2026-12-05 and written up in [docs/RULES-OF-EVIDENCE.md](docs/RULES-OF-EVIDENCE.md) ("Measured results").
+**I did not re-run the sweep while writing this README**; numbers below are copied from that record and the expected values in `tests/acceptance/cases-part1.json`. Re-run `scripts/sweep.sh` against a live API to reproduce.
+
+| Scenario | What the platform reports | Label |
+|---|---|---|
+| **A** Connection pool collapsed | 4,260 of 30,000 failed (14.2%), burn 142× on 5 m. Cause: `DestinationRule/ledger-service` `maxConnections` 200→20 (and `http1MaxPendingRequests`), commit `a41f9c2`, 7 alternatives ruled out. Plan `roll_back` **held** for approval; execution without approval = `409`. Verification is `simulated` (burn 0.2×) because the fixture has no rows after the change. | SLI and attribution: measured; the fix and its verification: simulated |
+| **B** Canary failing | 4,242 canary failures removed; 18 of 25,758 user-visible, burn 0.7×, no page. Attributed to the canary route, not the service. | measured |
+| **C** Mesh shedding | 9,000 requests excluded by the local-rate-limit rule; user-visible rate 0.5% shown apart from the raw 30.35%. | measured |
+| **D** Retries amplified | 3,600 of 32,400 attempts failed (11.1%); 3 attempts per failed request; amplification 1.08× from the proxy counters; budget charged on the 1,200 user-visible failures. Attribution is **declined** (no cause named). | measured |
+| **E** One pod crashed | SEV-2, the crashed pod is named, the service is listed as not the cause, burn 0.4×, no tier fires. | measured |
+| **F** Human just changed it | Plan **held** (human changed it 22 min earlier, declared emergency commit); execution without approval = `409 RECENT_HUMAN_CHANGE`; nothing executed. | implemented |
+| **G** Two controllers fight | Plan **refused and escalated** by `self_heal_owner` (Argo CD self-heal would revert it). Flap high end 14.2% computed; the low end is reported as not computable. | implemented |
+| **H** Remediation fails | Attributed (`DestinationRule/ledger-service`, `maxConnections` 0→20). Rollback applied to the simulated cluster, verification **measured**: 18,000 of 18,000 still failing, `NOT_RECOVERED`; one plan, one action, one escalation with evidence bundle; no retry loop. | verification: measured; the fix: simulated |
+
+Advanced scenarios I-R: Q (prompt injection in a commit and a log line) is covered end to end by a test and flagged, not followed; R replays recorded model faults. I-P attributions were not reviewed against expected outcomes. See [docs/RULES-OF-EVIDENCE.md](docs/RULES-OF-EVIDENCE.md).
 
 ## Run
 
@@ -157,7 +192,7 @@ Not written: a chaos test of Collector/LLM outages, a regenerated-seed run (`too
 
 ## AI approach
 
-**Model.** Any OpenAI-compatible chat-completions endpoint; configured for Google Gemini (`base_url https://generativelanguage.googleapis.com/v1beta/openai/`, model `gemini-3.8-flash`, temperature 0, 15 s timeout) in `config/agent.yaml`. The key is read only from the environment variable `LLM_API_KEY`; it is in no file of the repository. Default is `adapter: rules`: no model, no network. Status: **implemented and tested against a stub HTTP server; not yet run against the live provider** (see [docs/RULES-OF-EVIDENCE.md](docs/RULES-OF-EVIDENCE.md)).
+**Model.** Any OpenAI-compatible chat-completions endpoint. `config/agent.yaml` points at a **local `qwen2.5:7b-instruct` served by Ollama** (`base_url http://localhost:11434/v1`, temperature 0, 90 s timeout because a 7B model on a laptop is slow). The key variable is `LLM_API_KEY` (read from the environment only; a local Ollama needs none). Default is `adapter: rules`: no model, no network. To try the model, pull it (`ollama pull qwen2.5:7b-instruct`) and set `reasoning.adapter: llm`. Status: **implemented and tested against a stub HTTP server; no live run against the model is recorded in this repository** (`scripts/live-llm-run.sh` makes one; see [docs/RULES-OF-EVIDENCE.md](docs/RULES-OF-EVIDENCE.md)). The comment lines next to `llm:` in `config/agent.yaml` still mention Gemini and are stale; the values are the Ollama ones. Design: [ADR 0005](docs/adr/0005-guardrails-outside-the-model.md).
 
 **Three tasks** (only with `adapter: llm`, once per agent run, after the rules have attributed the cause and before any plan):
 
@@ -179,9 +214,9 @@ Not written: a chaos test of Collector/LLM outages, a regenerated-seed run (`too
 
 - **The operator console covers the incident flow, not the agent.** It has no screens for `POST /incidents/{id}/agent/run`, `PUT /incidents/{id}/autonomy`, the kill switch (`/agent/kill-switch`), action undo, plan editing, a trajectory replay or a calibration page; use the API for those. Some panels are labelled `mock` even against the real API: the dashboard's worker, outbox-queue and action counters have no endpoint behind them. The header's AI indicator reads `checks.ai` from `/readyz`, which the API does not report, so it shows unknown. Plain `npm run dev` is **mock mode** (see Run).
 - **Fixtures only.** Every telemetry port has a fixture adapter and nothing else. No Prometheus, Loki or Tempo adapter; `stack/` is not connected to the app.
-- **Attribution is rules** (`config/attribution.yaml`), and the operator wording is templates. Where the evidence is thin it declines (`NEEDS_REVIEW`) rather than guesses. Scenario **H** and **Q** are declined by attribution in this build (observed for H), so the no-loop and injection-end-to-end demos cannot run from the fixtures; injection handling is tested on a planted attributed dataset.
-- **Remediation is simulated** (`app/.../remediation/SimulatedClusterRemediation.java`, Postgres tables `sim_objects`, `sim_changes`). No GitOps, no git-PR adapter, no saga compensation.
-- **Verification in scenario A is simulated**: the fixture holds no requests after the change, so the labelled profile in `config/verification.yaml` supplies burn 0.2×. The measured path exists and is unit-tested in `core/`, but no fixture in the demo path exercises it end to end.
+- **Attribution is rules** (`config/attribution.yaml`), and the operator wording is templates. Where the evidence is thin it declines (`NEEDS_REVIEW`) rather than guesses. D is declined by design (retries are an amplifier, no flagged cause). H is attributed and Q reaches attribution through derived revisions (per the evidence record); the advanced scenarios I-P were not reviewed against expected outcomes.
+- **Remediation is simulated** (`app/.../remediation/SimulatedClusterRemediation.java`, Postgres tables `sim_objects`, `sim_changes`). **Git remediation is not built**: there is no git-PR adapter, nothing opens a pull request (`open_revert_pr` is only allowlisted at L1), no sync confirmation, no saga compensation. What exists is the refusal side: the safety gate refuses or holds a direct fix when a self-healing controller or a recent human change is in the facts ([ADR 0004](docs/adr/0004-remediation-avoids-fighting-gitops.md)).
+- **Verification in scenario A is simulated**: the fixture holds no requests after the change, so the labelled profile in `config/verification.yaml` supplies burn 0.2×. The measured path is unit-tested in `core/` and is exercised end to end by scenario H (see the table above).
 - **Default reasoner is `rules`.** The `llm` adapter (OpenAI-compatible HTTP, three advisory tasks, circuit breaker) is tested against a stub server but has **never been run against a live provider**; with no key it falls back to `rules` and says so on `GET /agent/status`. Only `LLM_API_KEY` from `.env.example` is read; the other `LLM_*` variables there are unused (provider, model and URL come from `config/agent.yaml`).
 - **Single API instance, single worker.** Multi-instance (R17), two API instances behind nginx, and killing one mid-incident are not done. `SKIP LOCKED` and leases are implemented and tested with simulated workers inside one JVM, not shown across processes.
 - **Not built:** R7 (own telemetry), R8 (72 h evaluator, OpenSLO export), R9–R10 live correlation and the advanced scenarios I–P, R11–R12 saga and git remediation, R13, R14 (calibration, learning), approval timeout, plan editing, mid-run take-over, wall-clock agent budget (see `docs/API-CONTRACT.md` §8 and "C2").
