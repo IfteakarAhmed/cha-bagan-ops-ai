@@ -30,6 +30,18 @@ const replayedAt = new Map<string, number>()
 const incidents = new Map<string, IncidentDetail>()
 const history = new Map<string, HistoryEvent[]>()
 let nextEvent = 1
+// Mock agent state, shaped like docs/API-CONTRACT.md C2/C3: per-incident autonomy and the global kill switch.
+// Language-model mode for demos: add ?mockllm=1 (model answers) or ?mockllm=down (no key, rules fallback) to the page URL.
+// Default is the real default: the rules adapter, no language model.
+const autonomy = new Map<string, string>()
+const agentState = { killSwitch: false }
+const DEFAULT_LEVEL = 'L1'
+const LEVELS = ['L0', 'L1', 'L2', 'L3']
+const llmMode = (): 'rules' | 'llm' | 'down' => {
+  const m = typeof location === 'undefined' ? null : new URLSearchParams(location.search).get('mockllm')
+  return m === '1' ? 'llm' : m === 'down' ? 'down' : 'rules'
+}
+const MOCK_MODEL = 'gemini-3.8-flash'
 
 const notFound = (kind: string, id: string) =>
   new ApiError(404, { error: 'UNKNOWN_REFERENCE', message: `${kind} '${id}' was not found`, detail: { kind, id } })
@@ -129,9 +141,7 @@ function load(ds: MockDataset) {
   replayedAt.set(ds.dataset_id, Date.now())
   if (incidents.has(ds.incident_id)) return
   const b = ds.scenario === 'B'
-  const g = ds.scenario === 'G'
   const view = b ? ATTRIBUTION_VIEW_B : ATTRIBUTION_VIEW_A
-  const plan = planFor(ds.scenario)
   incidents.set(ds.incident_id, {
     incident_id: ds.incident_id,
     title: ds.title,
@@ -141,7 +151,7 @@ function load(ds: MockDataset) {
     severity: b ? 'SEV-3' : 'SEV-1',
     severity_reason: view.impact?.severity?.reason ?? null,
     severity_set_by: 'platform',
-    status: b ? 'NEEDS_REVIEW' : g ? 'ESCALATED' : 'AWAITING_APPROVAL',
+    status: b ? 'NEEDS_REVIEW' : 'ATTRIBUTED', // like the real backend right after attribution: the plan comes next
     opened_at: '2026-12-02T20:00:30Z',
     opened_by: 'system',
     updated_at: DECISION_TIME,
@@ -150,7 +160,7 @@ function load(ds: MockDataset) {
     verification: null,
     closure: null,
     attribution: { generated: view.attribution, generated_event_id: 3, review: null },
-    plans: plan ? [structuredClone(plan)] : [],
+    plans: [],
     indicator: null,
     history: [],
   })
@@ -159,13 +169,6 @@ function load(ds: MockDataset) {
   event(ds.incident_id, 'indicator_computed', who, 'platform', 'indicator, exclusions and burn rate computed', DECISION_TIME)
   if (!b) {
     event(ds.incident_id, 'cause_attributed', who, 'platform', 'DestinationRule/ledger-service maxConnections 200 -> 20', DECISION_TIME)
-    event(ds.incident_id, 'plan_proposed', 'auto-agent', 'auto_agent', plan?.summary ?? 'PLAN-001 proposed', DECISION_TIME)
-    if (g) {
-      event(ds.incident_id, 'action_refused', 'safety-gate', 'platform', 'self_heal_owner refused ACT-001: argocd (infra-mesh) reverts out-of-band changes within 30 s', DECISION_TIME)
-      event(ds.incident_id, 'incident_escalated', 'safety-gate', 'platform', 'refused_and_escalated by self_heal_owner', DECISION_TIME)
-    } else {
-      event(ds.incident_id, 'approval_requested', 'safety-gate', 'platform', `held_for_approval: ${plan?.holds?.[0]?.held_by.join(', ') ?? ''}`, DECISION_TIME)
-    }
   } else {
     event(ds.incident_id, 'cause_declined', who, 'platform', 'canary-only failure; routed to manual review', DECISION_TIME)
   }
@@ -271,6 +274,122 @@ function invalidTransition(inc: IncidentDetail, attempted: string) {
   })
 }
 
+function proposePlan(inc: IncidentDetail, req: { actor: string; role: string }) {
+  if (inc.status !== 'ATTRIBUTED' && inc.status !== 'PLANNING') invalidTransition(inc, 'PLAN')
+  const base = planFor(inc.scenario ?? 'A') ?? PLAN_A
+  const copy = structuredClone(base)
+  inc.plans.push(copy)
+  const nextStatus = copy.verdict === 'refused_and_escalated' ? 'ESCALATED' : copy.verdict === 'held_for_approval' ? 'AWAITING_APPROVAL' : 'PLANNING'
+  const ev = event(inc.incident_id, 'plan_proposed', req.actor, req.role, copy.summary)
+  const tr = transition(inc, nextStatus, req, `plan ${copy.plan_id} (${copy.verdict ?? 'allowed'})`)
+  const gateNote =
+    copy.verdict === 'refused_and_escalated'
+      ? `${copy.refusals?.[0]?.guard ?? 'a guard'} refused ${copy.refusals?.[0]?.action_id ?? 'the action'}: ${copy.refusals?.[0]?.reason ?? ''}`
+      : copy.verdict === 'held_for_approval'
+        ? `held_for_approval: ${copy.holds?.[0]?.held_by.join(', ') ?? ''}`
+        : null
+  if (copy.verdict === 'refused_and_escalated') {
+    event(inc.incident_id, 'action_refused', 'safety-gate', 'platform', gateNote ?? '')
+    event(inc.incident_id, 'incident_escalated', 'safety-gate', 'platform', `refused_and_escalated by ${copy.refusals?.[0]?.guard ?? 'a guard'}`)
+  } else if (gateNote) {
+    event(inc.incident_id, 'approval_requested', 'safety-gate', 'platform', gateNote)
+  }
+  return {
+    incident_id: inc.incident_id,
+    status: inc.status,
+    plan_id: copy.plan_id,
+    verdict: copy.verdict ?? 'allowed',
+    plan: copy,
+    ladder: copy.ladder ?? null,
+    holds: copy.holds ?? [],
+    refusals: copy.refusals ?? [],
+    event: ev,
+    transitions: [tr],
+  }
+}
+
+function adapterBlock() {
+  const m = llmMode()
+  return {
+    configured: m === 'rules' ? 'rules' : 'llm',
+    in_use: m === 'llm' ? 'llm' : 'rules',
+    is_language_model: m === 'llm',
+    fallback_active: m === 'down',
+    fallback_reason: m === 'down' ? 'LLM_API_KEY is not set, so the rules answered' : null,
+  }
+}
+
+// Mock of POST /incidents/{id}/agent/run (C2): reads, explains, proposes through the normal plan path; the safety chain decides.
+// Every mock plan is held or refused, so the mock never reports "acted".
+async function agentRun(inc: IncidentDetail, req: Req) {
+  requirePerm(req, 'agent_run')
+  if (inc.status !== 'ATTRIBUTED' && inc.status !== 'PLANNING')
+    throw new ApiError(409, {
+      error: 'INVALID_TRANSITION',
+      message: `The incident is ${inc.status}; the agent runs from ATTRIBUTED or PLANNING. It stays ${inc.status}`,
+      detail: { kind: inc.status === 'DETECTED' || inc.status === 'ATTRIBUTING' ? 'agent_needs_attribution' : 'agent_not_applicable', current_status: inc.status, prior_state_retained: true },
+    })
+  const kill = agentState.killSwitch
+  const level = kill ? 'L0' : (autonomy.get(inc.incident_id) ?? DEFAULT_LEVEL)
+  const ad = adapterBlock()
+  await new Promise((r) => setTimeout(r, 900))
+  const agentActor = { actor: 'agent', role: 'auto_agent' }
+  const stepList: Record<string, unknown>[] = []
+  const step = (kind: string, tool: string | null, summary: string, extra: Record<string, unknown> = {}) => {
+    const p = { step: stepList.length + 1, kind, tool, tool_call: tool !== null, adapter: ad.in_use, used: true, rejected_by: null, input_digest: Math.random().toString(16).slice(2, 14), summary, guardrails: [], duration_ms: 20 + stepList.length * 17, tokens: ad.in_use === 'llm' ? 240 : 0, ...extra }
+    stepList.push(p)
+    event(inc.incident_id, 'agent_step', agentActor.actor, agentActor.role, `step ${p.step} ${kind}: ${summary}`, undefined, { payload: p })
+  }
+  const obj = inc.attribution?.generated?.object
+  step('observe', 'list_changes', obj ? `Read the stored attribution: ${obj.kind}/${obj.name} changed.` : 'Read the stored attribution.')
+
+  // C3: advisory readings, only with a language model configured and above L0. They never decide.
+  if (ad.configured === 'llm' && level !== 'L0') {
+    const ev = (a: Record<string, unknown>) => event(inc.incident_id, 'ai_assessment', 'agent', 'auto_agent', String(a.note), undefined, { payload: { advisory: true, decision_authority: 'rules', ...a } })
+    if (ad.in_use === 'llm') {
+      ev({ task: 'intent_assessment', status: 'accepted', model: MOCK_MODEL, adapter: 'llm', tokens: 412, latency_ms: 1180, output: { reading: 'deliberate_mitigation', cited_evidence_ids: ['CHG-0021', 'LOG-A1'], uncertainty_note: 'The commit message says hotfix, but nothing shows who approved it.' }, rules_reading: { reading: 'deliberate_mitigation' }, comparison: 'agree', model_reading: 'deliberate_mitigation', rules_reading_value: 'deliberate_mitigation', manual_review: false, note: 'intent_assessment: advisory model reading stored beside the rules\' reading (agree). The rules\' result is not changed.' })
+      ev({ task: 'failure_mode_reading', status: 'accepted', model: MOCK_MODEL, adapter: 'llm', tokens: 233, latency_ms: 740, output: { failure_mode: 'UO', cited_log_ids: ['LOG-A1', 'LOG-A2'], reason: 'The proxy logs show reset reason overflow on every failing request.' }, rules_reading: { failure_mode: 'UO' }, comparison: 'agree', model_reading: 'UO', rules_reading_value: 'UO', manual_review: false, note: 'failure_mode_reading: advisory model reading stored beside the rules\' reading (agree). The rules\' result is not changed.' })
+      ev({ task: 'operator_narrative', status: 'rejected', model: MOCK_MODEL, adapter: 'llm', tokens: 301, latency_ms: 910, output: null, comparison: 'not_compared', manual_review: true, rejected_by: 'output', reason: 'invented_probability: the narrative quoted a probability the platform cannot compute', note: 'operator_narrative: the model\'s reply was rejected by the output guardrail. The rules\' reading stands.' })
+      step('advisory', null, 'Three advisory readings recorded: two accepted, one rejected by the output guardrail.', { rejected_by: null })
+    } else {
+      for (const task of ['intent_assessment', 'failure_mode_reading', 'operator_narrative'])
+        ev({ task, status: 'unavailable', model: null, adapter: 'rules', output: null, comparison: 'not_compared', manual_review: true, reason: ad.fallback_reason, note: `${task}: no language-model reading (${ad.fallback_reason}); the rules' reading stands and the record is marked for manual review.` })
+      event(inc.incident_id, 'adapter_fallback', 'agent', 'auto_agent', `language model unavailable: ${ad.fallback_reason}`, undefined, { payload: { reason: ad.fallback_reason } })
+      step('advisory', null, 'No language-model reading: the rules answered. Marked for manual review.', { adapter: 'rules' })
+    }
+  }
+
+  let outcome: string
+  let planId: string | null = null
+  let verdict: string | null = null
+  let said: string
+  if (level === 'L0') {
+    outcome = kill ? 'observe_only_kill_switch' : 'observe_only'
+    step('explain', null, kill ? 'Kill switch is on: explained the evidence, proposed nothing.' : 'At L0 the agent explains only: proposed nothing.')
+    said = `I read the stored attribution${obj ? ` (${obj.kind}/${obj.name})` : ''} and explained it. ${kill ? 'The kill switch is on' : 'This incident is at L0'}, so I did not propose a plan.`
+  } else {
+    const r = proposePlan(inc, { actor: 'agent', role: 'auto_agent' })
+    const act = r.plan.actions[0]
+    planId = r.plan_id
+    verdict = r.verdict
+    const held = r.holds[0]
+    const refused = r.refusals[0]
+    step('plan', 'propose_plan', `Chose ${act?.action} on ${act?.target} from the recovery ladder and submitted ${r.plan_id} to the safety chain.`)
+    if (refused) {
+      outcome = 'refused_and_escalated'
+      said = `I proposed ${r.plan_id}: ${act?.action} on ${act?.target}. The safety chain refused it at ${refused.guard}: ${refused.reason} The incident is escalated. I did not run anything.`
+    } else if (held) {
+      outcome = 'held_for_human'
+      said = `I proposed ${r.plan_id}: ${act?.action} on ${act?.target}. The safety chain held it for human approval (${held.held_by.join(', ')}). I did not run anything.`
+    } else {
+      outcome = level === 'L3' ? 'acted' : 'proposed'
+      said = `I proposed ${r.plan_id}: ${act?.action} on ${act?.target}. Every guard passed${level === 'L3' ? '.' : `, but at ${level} a person runs it.`}`
+    }
+  }
+  event(inc.incident_id, 'agent_run_finished', agentActor.actor, agentActor.role, `agent run finished: ${outcome}. ${said}`, undefined, { payload: { outcome, what_i_did: said } })
+  return { incident_id: inc.incident_id, status: inc.status, outcome, what_i_did: said, adapter: ad, autonomy: { level, kill_switch: kill }, plan_id: planId, verdict, flags: [], steps: stepList }
+}
+
 async function route(req: Req): Promise<unknown> {
   const { method, path, query, body } = req
   const seg = path.split('/').filter(Boolean).map(decodeURIComponent)
@@ -312,6 +431,31 @@ async function route(req: Req): Promise<unknown> {
   }
   if (method === 'GET' && path === '/observations') return { items: [] }
 
+  if (method === 'GET' && path === '/agent/status') {
+    const ad = adapterBlock()
+    return {
+      ready: true,
+      adapter: {
+        ...ad,
+        ...(ad.configured === 'llm' ? { model: MOCK_MODEL, circuit_breaker: { state: 'closed', consecutive_failures: 0, last_failure: null, retry_in_seconds: null }, advisory_tasks: ['intent_assessment', 'failure_mode_reading', 'operator_narrative'] } : {}),
+        description: ad.in_use === 'llm' ? `OpenAI-compatible language model (${MOCK_MODEL})` : 'rules: deterministic, no language model, no network',
+      },
+      autonomy: { default: DEFAULT_LEVEL, kill_switch: agentState.killSwitch, kill_switch_source: agentState.killSwitch ? 'operator' : null, effective_default: agentState.killSwitch ? 'L0' : DEFAULT_LEVEL },
+      budgets: { max_agent_steps: 12, max_tool_calls: 30, max_tokens: 60000, max_identical_plans: 2 },
+      guardrails: ['input', 'output', 'tool', 'policy', 'budget'],
+    }
+  }
+  if (method === 'POST' && path === '/agent/kill-switch') {
+    requirePerm(req, 'kill_switch')
+    const p = body as { on?: boolean; reason?: string }
+    if (typeof p.on !== 'boolean') throw new ApiError(400, { error: 'INVALID_INPUT', message: "'on' must be true or false", detail: { field: 'on' } })
+    if (!p.reason?.trim()) throw new ApiError(400, { error: 'INVALID_INPUT', message: "'reason' is required", detail: { field: 'reason' } })
+    const before = agentState.killSwitch
+    agentState.killSwitch = p.on
+    for (const inc of incidents.values()) event(inc.incident_id, 'kill_switch_changed', req.actor, req.role, `kill switch ${p.on ? 'ON: every incident is at L0 (observe only)' : 'OFF'} - ${p.reason}`, undefined, { payload: { on: p.on, before, reason: p.reason } })
+    return { kill_switch: p.on, before, event_id: nextEvent, recorded_by: req.actor }
+  }
+
   if (method === 'GET' && path === '/incidents') {
     return [...incidents.values()]
       .filter(
@@ -350,26 +494,22 @@ async function route(req: Req): Promise<unknown> {
 
     if (method === 'POST' && seg[2] === 'plans') {
       requirePerm(req, 'plan')
-      if (inc.status !== 'ATTRIBUTED' && inc.status !== 'PLANNING') invalidTransition(inc, 'PLAN')
-      const base = planFor(inc.scenario ?? 'A') ?? PLAN_A
-      const copy = structuredClone(base)
-      inc.plans.push(copy)
-      const nextStatus = copy.verdict === 'refused_and_escalated' ? 'ESCALATED' : copy.verdict === 'held_for_approval' ? 'AWAITING_APPROVAL' : 'PLANNING'
-      const ev = event(inc.incident_id, 'plan_proposed', req.actor, req.role, copy.summary)
-      const tr = transition(inc, nextStatus, req, `plan ${copy.plan_id} (${copy.verdict ?? 'allowed'})`)
-      return {
-        incident_id: inc.incident_id,
-        status: inc.status,
-        plan_id: copy.plan_id,
-        verdict: copy.verdict ?? 'allowed',
-        plan: copy,
-        ladder: copy.ladder ?? null,
-        holds: copy.holds ?? [],
-        refusals: copy.refusals ?? [],
-        event: ev,
-        transitions: [tr],
-      }
+      return proposePlan(inc, req)
     }
+
+    if (method === 'PUT' && seg[2] === 'autonomy') {
+      requirePerm(req, 'set_autonomy')
+      const p = body as { level?: string; reason?: string }
+      if (!p.level || !LEVELS.includes(p.level))
+        throw new ApiError(400, { error: 'INVALID_INPUT', message: "'level' must be one of L0, L1, L2, L3", detail: { field: 'level', allowed: 'L0|L1|L2|L3' } })
+      if (!p.reason?.trim()) throw new ApiError(400, { error: 'INVALID_INPUT', message: "'reason' is required", detail: { field: 'reason' } })
+      const before = agentState.killSwitch ? 'L0' : (autonomy.get(inc.incident_id) ?? DEFAULT_LEVEL)
+      autonomy.set(inc.incident_id, p.level)
+      event(inc.incident_id, 'autonomy_changed', req.actor, req.role, `autonomy ${before} -> ${p.level} set by ${req.actor}: ${p.reason}`, undefined, { payload: { from: before, to: p.level, reason: p.reason } })
+      return { incident_id: inc.incident_id, autonomy: p.level, before, kill_switch: agentState.killSwitch, note: agentState.killSwitch ? 'The kill switch is on: the effective level stays L0 until it is turned off.' : null }
+    }
+
+    if (method === 'POST' && seg[2] === 'agent' && seg[3] === 'run') return agentRun(inc, req)
 
     if (method === 'POST' && seg[2] === 'approvals') {
       requirePerm(req, 'approve')
