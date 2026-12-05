@@ -2,11 +2,12 @@
 # Guardrails must be enforced by your code, not by this file or by a prompt.
 
 reasoning:
-  adapter: rules            # rules | llm | fault   (rules = deterministic, NO language model; fault replays fixtures/agentic/llm-faults.json)
+  adapter: llm              # DEMO DEFAULT: local Ollama. rules | llm | fault   (rules = deterministic, NO language model; fault replays fixtures/agentic/llm-faults.json)
+                            # Fallback if Ollama is slow or down during the demo: set `adapter: rules` (re-read on change, no restart), see docs/DEMO-SCRIPT.md
   fallback: rules           # what answers when the llm is configured but has no key or a call fails (recorded as adapter_fallback)
-  llm:                      # any OpenAI-compatible chat-completions endpoint. Default: Google Gemini (free key from AI Studio)
+  llm:                      # any OpenAI-compatible chat-completions endpoint. Demo default: Ollama on this machine (no key)
     base_url: http://localhost:11434/v1
-    model: qwen2.5:7b-instruct # stable Flash model named in Google's OpenAI-compatibility docs (checked 2026-12-05); free-tier access is per key and unverified here
+    model: qwen2.5:7b-instruct # pulled in the local Ollama (`ollama list`); advisory only, the rules decide
     api_key_env: LLM_API_KEY   # name of the environment variable that holds the key; the key is NEVER in this file or anywhere in the repo
     timeout_seconds: 90        # a local 7B model on CPU/laptop GPU can take well over 15 s per call; the breaker below still opens on repeated timeouts
     temperature: 0

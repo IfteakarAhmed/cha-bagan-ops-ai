@@ -123,7 +123,8 @@ Tick these in order; each one catches a failure that has already happened in reh
 - [ ] Reset the data so no old `INC-0001` is reused: `curl -s -XPOST localhost:8001/admin/reset -H 'X-Actor: demo' -H 'X-Role: platform_engineer'`, then reload the page.
 - [ ] Role selector on **SRE on call**. Browser at a size where the guided card and the *Show details* panels are visible.
 - [ ] Rehearse once end to end (*Run scenario A end to end* → Propose plan → Approve fix → Run fix → Close), then reset again.
-- [ ] Git remediation (optional): start API and worker with `REMEDIATION_ADAPTER=git` (see [docs/GIT-REMEDIATION.md](docs/GIT-REMEDIATION.md)); `scripts/git-remediation-demo.sh` shows the pull request, CI and sync. Default stays `simulated`.
+- [ ] `scripts/demo-prepare.sh` ends GREEN (Postgres, API :8080, worker :8003, Ollama, kill switch off, reset, scenario A, one agent run). Start the API with `LLM_API_KEY=local-no-key` for the local Ollama. Click path and the Ollama fallback: [docs/DEMO-SCRIPT.md](docs/DEMO-SCRIPT.md).
+- [ ] Git remediation (now the default adapter): start API and worker with `REMEDIATION_ADAPTER=git` (see [docs/GIT-REMEDIATION.md](docs/GIT-REMEDIATION.md)); `scripts/git-remediation-demo.sh` shows the pull request, CI and sync. Default stays `simulated`.
 - [ ] Have the curl backup in [docs/DEMO-SCRIPT.md](docs/DEMO-SCRIPT.md) open in a terminal, and be ready to say: replayed fixtures, rules not a model, simulated cluster, simulated verification for A.
 
 ## Ingest and replay

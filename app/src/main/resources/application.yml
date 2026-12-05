@@ -47,7 +47,7 @@ ops:
   clock:
     mode: ${CLOCK_MODE:fixture}                        # fixture (now = decision_time else window.end) | system
   remediation:
-    adapter: ${REMEDIATION_ADAPTER:simulated}          # simulated (Postgres-backed cluster) | git (real local git repository + simulated GitOps controller, config/gitops.yaml). Read on every call.
+    adapter: ${REMEDIATION_ADAPTER:git}                # DEMO DEFAULT git (demo script and sweep passed in both modes); tests pin simulated in src/test/resources/application.properties. simulated (Postgres-backed cluster) | git (real local git repository + simulated GitOps controller, config/gitops.yaml). Read on every call.
     git:
       root: ${REMEDIATION_GIT_ROOT:}                   # overrides gitops.root of config/gitops.yaml (default managed-config/ at the repository root)
   worker:

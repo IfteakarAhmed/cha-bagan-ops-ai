@@ -22,6 +22,16 @@ import org.springframework.test.web.servlet.MockMvc;
 @AutoConfigureMockMvc
 class AgentApiTest {
 
+    /** These tests are about the rules adapter; config/agent.yaml now defaults to the demo's llm adapter, so pin rules here. */
+    @org.springframework.test.context.DynamicPropertySource
+    static void props(org.springframework.test.context.DynamicPropertyRegistry r) throws Exception {
+        String yaml = java.nio.file.Files.readString(java.nio.file.Path.of("../config/agent.yaml").toAbsolutePath().normalize())
+                .replaceFirst("(?m)^  adapter: \\w+", "  adapter: rules");
+        java.nio.file.Path f = java.nio.file.Files.createTempFile("agent-rules", ".yaml");
+        java.nio.file.Files.writeString(f, yaml);
+        r.add("ops.agent.path", f::toString);
+    }
+
     @Autowired
     MockMvc mvc;
     @Autowired

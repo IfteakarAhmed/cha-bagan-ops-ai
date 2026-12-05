@@ -34,7 +34,7 @@ class AgentFaultTest {
     @DynamicPropertySource
     static void props(DynamicPropertyRegistry r) throws Exception {
         String yaml = Files.readString(Path.of("../config/agent.yaml").toAbsolutePath().normalize());
-        yaml = yaml.replace("adapter: rules ", "adapter: fault ").replace("file: fixtures/agentic/llm-faults.json",
+        yaml = yaml.replaceFirst("(?m)^  adapter: \\w+", "  adapter: fault").replace("file: fixtures/agentic/llm-faults.json",
                 "file: " + Path.of("../fixtures/agentic/llm-faults.json").toAbsolutePath().normalize());
         Path f = Files.createTempFile("agent-fault", ".yaml");
         Files.writeString(f, yaml);
