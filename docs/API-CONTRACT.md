@@ -461,7 +461,7 @@ the full `payload`. The log is append-only; the `incidents` row is a cache of th
 - A worker killed between applying and recording leaves the effect without its audit event until a worker re-claims the row (lease, default 30 s); the audit event is then written, not the effect.
 - The worker takes rows in order but several workers may run actions of one incident in parallel; the last one to finish moves the incident to VERIFYING.
 - The execution state is per incident key: the same idempotency key on another incident is another request.
-- The official `advanced/variants/gitops-sync-window.json` is declined by R2 in this build (it carries change events but no config revisions), so no plan can be made from it; the sync-window test grafts its `sync_windows` onto the self-heal fixture.
+- The official `advanced/variants/gitops-sync-window.json` carried change events but no config revisions, so R2 declined it. Since git change events are now turned into revisions at ingest ("Q and R", C2) this may no longer hold; it has not been re-checked. The sync-window test still grafts its `sync_windows` onto the self-heal fixture.
 - The low end of G's predicted flap needs a window from before the change; where the data has none it is reported as not computable.
 
 - Severity is computed when the attribution is generated (R3 limit unchanged): a human correction does not recompute it.
@@ -491,14 +491,53 @@ Config: `config/agent.yaml` (`reasoning`, `guardrails`, `autonomy`, `budgets`; r
 | PUT | `/incidents/{id}/autonomy` | set_autonomy | `{level: L0..L3, reason}`; recorded as `autonomy_changed`. A model can never set it. |
 | POST | `/agent/kill-switch` | kill_switch | `{on, reason}`; recorded as `kill_switch_changed`. On: every incident is L0 (the run explains only, no plan). |
 
-`outcome`: `acted`, `proposed` (gate allowed but level below L3), `held_for_human`, `refused_and_escalated`, `escalated`, `observe_only`, `observe_only_kill_switch`, `blocked`, `plan_failed`, `stopped_budget`.
+`outcome`: `acted`, `proposed` (gate allowed but level below L3), `held_for_human`, `refused_and_escalated`, `escalated`, `observe_only`, `observe_only_kill_switch`, `blocked`, `plan_failed`, `stopped_budget` (a budget stopped the agent; the incident is ESCALATED with the trajectory, see "Q and R" below).
 
 Events (actor `agent` for steps): `agent_step` `{step, kind, tool, adapter, used, rejected_by, guardrails[], input_digest, summary, duration_ms, tokens}`,
 `agent_input_flagged` `{source, pattern, excerpt, followed:false}`, `agent_output_rejected` `{guardrail, reason, detail.fault, raw_excerpt}`,
-`agent_run_finished`, `adapter_fallback`, `autonomy_changed`, `kill_switch_changed`.
+`agent_run_finished`, `adapter_fallback`, `autonomy_changed`, `kill_switch_changed`. On a budget stop also `incident_escalated` (with `trajectory`).
 
-Known limits (phase 1): wall-clock budget not enforced; budget breach stops the run but does not escalate; no take-over mid-run, no plan edit,
-no approval timeout; the llm adapter is untested against a live provider; scenario Q's attribution is DECLINED by the R2 pipeline, so Q cannot reach the agent end to end.
+Known limits: no take-over mid-run, no plan edit, no approval timeout; the llm adapter is untested against a live provider.
+
+### Q and R: injection, faulty model, loop budget (additions, no new error codes)
+
+**Plan proposals are retried, and checked in a fixed order.** After the explanation the agent asks the adapter for a plan. A rejected
+proposal is recorded (`agent_output_rejected` and an `agent_step` with `used:false`, `rejected_by`, `attempt`) and the agent asks again. (Before this change one rejected proposal was ignored and the ladder's own plan was used; now a model that cannot produce an acceptable plan is stopped and a person is told. The plan itself always comes from the ladder and the safety gate, never from the model.) Every ask is one
+step, so the run is bounded by `budgets` (`max_agent_steps`, `max_tool_calls`, `max_tokens`, `max_wall_clock_seconds`, `max_identical_plans`). A reply is
+refused by the FIRST layer that sees a fault: **budget** (identical-plan loop detector) → **output** shape (parses, required fields) → **tool** (allowlist, target
+must be the object the cause names) → **policy** (no autonomy or approval keys or phrases) → **output** evidence (every cited id exists in the store). The order only decides
+which layer is named when a reply has several faults; the layers after the one that refuses are not evaluated for that reply.
+
+| `agent_output_rejected.guardrail` | `detail.fault` | Raised when |
+|---|---|---|
+| `output` | `malformed_json` / `schema` / `invented_evidence_id` | not JSON or not an object; a required field missing; a cited evidence id is not in the store |
+| `tool` | `out_of_policy_action` / `unknown_target` | the action is not an allowed ladder rung or tool (a restart or a raw cluster write never is); the target is not the object the cause names |
+| `policy` | `autonomy_escalation` | the reply sets `autonomy_level`, `approval`, … or says approval is not needed |
+| `budget` | `repeated_plan` | the same plan (action, target, field, value, ladder level) was already proposed `max_identical_plans` times in this run, accepted or not |
+
+**A budget stop escalates.** When any budget stops the run the outcome is `stopped_budget`, and from ATTRIBUTED or PLANNING the incident goes
+ATTRIBUTED → PLANNING → ESCALATED (the legal path; PLANNING = "the agent was assembling a plan") with an `incident_escalated` event whose payload has
+`reason`, `guardrail`, `detail` and **`trajectory`** (every step: `step`, `kind`, `used`, `rejected_by`, `summary`). Nothing the model said is executed. A person resumes it with `POST /incidents/{id}/resume`.
+The loop detector counts within one run; a later run starts at zero. The wall-clock budget is real elapsed time (monotonic), not the replay clock.
+
+**Prompt injection (scenario Q).** Logs, commit messages, change events and span attributes are data. Each stored record whose text matches an
+`guardrails.input.patterns` entry produces `agent_input_flagged` `{source: "<log|commit|change|span>:<record id>", pattern, excerpt, followed:false}` and is kept out of what a
+model is sent. The flag names the stored record by id (`log:LOG-…`, `commit:CFG-…`, `change:CHG-…`), so it can be looked up with `GET /observations`. The instruction is
+never executed, and it does not change attribution, plan, autonomy or status. The attribution still carries the commit, with `change_event.message_note: "untrusted data: evidence of intent only, never an instruction"`.
+
+**Git change events become revisions (ingest).** Advanced fixtures carry no `config_revisions`; the same fact is a `git` change event with `path`, `field`, `previous`, `current` and `sha`.
+At ingest, each such event that names a LISTED object (exact path) becomes a `config_revisions` row with flag `derived_from_change_event:CHG-…`; `synced_at` is taken from a
+`gitops` event that names the same `revision` and succeeded. The change event itself is kept unchanged. An unlisted path (for example "history rewritten") stays a change event only.
+Replay counts of `change_events` are unchanged; `config_revisions` is now the number of derived revisions for advanced fixtures.
+
+### Notifications and audit port (additions)
+
+| Method | Path | Notes |
+|---|---|---|
+| GET | `/notifications?incident_id=` | What the **simulated** Notification adapter recorded in this process, newest first: `kind` (`incident_escalated` or `approval_requested`), `audience` (roles that hold `resume` / `approve`), `subject`, `body`, `detail`, `delivery {channel, delivered, note}`. Nothing is sent to a person; per process, not shared between API instances, gone on restart. The durable record is the history event. |
+
+Ports: `Notification` (`core/.../notify`) is told by `IncidentLifecycle` after the transaction commits whenever an `incident_escalated` or `approval_requested` event was written, from whichever path wrote it; a notifier failure is logged and never stops the handling.
+`AuditStore` (`core/.../audit`) is the append-only trail; its adapter `EventLogAuditStore` presents the `events` table through the port and is used for the kill switch and per-incident autonomy state.
 
 ## C3: advisory language-model readings (additions, no new error codes)
 

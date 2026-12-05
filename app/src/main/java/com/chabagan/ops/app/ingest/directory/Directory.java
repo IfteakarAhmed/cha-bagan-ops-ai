@@ -57,6 +57,12 @@ public record Directory(List<ServiceInfo> services, List<DirObject> objects, Str
                 && (name == null || o.name().equals(name)));
     }
 
+    /** The listed object at this repository path (and repository, when stated); exact match only, never the nearest one. */
+    public java.util.Optional<DirObject> objectAt(String repository, String path) {
+        return objects.stream().filter(o -> o.path().equals(path) && (repository == null || o.repository().equals(repository)))
+                .findFirst();
+    }
+
     /** True when any listed object lives at this repository path. */
     public boolean knowsPath(String path) {
         return path != null && objects.stream().anyMatch(o -> o.path().equals(path));

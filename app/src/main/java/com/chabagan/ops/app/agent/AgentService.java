@@ -105,10 +105,17 @@ public class AgentService {
     /** Stops the run when a budget is spent. */
     private static final class Stop extends RuntimeException {
         final Decision decision;
+        /** True when the rejection event for this decision was already written (the loop detector writes its own). */
+        final boolean recorded;
 
         Stop(Decision d) {
+            this(d, false);
+        }
+
+        Stop(Decision d, boolean recorded) {
             super(d.reason(), null, false, false);
             this.decision = d;
+            this.recorded = recorded;
         }
     }
 
@@ -119,6 +126,9 @@ public class AgentService {
         final List<Map<String, Object>> steps = new ArrayList<>();
         final List<Map<String, Object>> flags = new ArrayList<>();
         final List<String> said = new ArrayList<>();
+        /** How often each plan was proposed in THIS run (by fingerprint): the loop detector's memory. */
+        final Map<String, Integer> plans = new LinkedHashMap<>();
+        final long startedNanos = System.nanoTime();
         int stepNo;
         int toolCalls;
         long tokens;
@@ -241,32 +251,51 @@ public class AgentService {
             } else {
                 budget(r, cfg);
                 var ladder = gate.policy().decide(basis.facts().withTried(verification.tried(incidentId, null)));
-                t0 = System.nanoTime();
-                Reply pr = ai.proposePlanRationale(new AiReasoner.PlanInput(incidentId, basis.facts().target(),
-                        ladder.chosen().id(), ladder.chosen().level(), ladder.reason(), cite));
-                noteFallback(r, pr);
                 Set<String> allowed = new LinkedHashSet<>(gate.policy().config().ids());
                 allowed.addAll(cfg.extraAllowedActions());
-                Checked cp = check(r, pr, cfg, "plan", known, snap.datasetId(), allowed, basis.facts().target(), true);
+                // The agent asks again after a rejection. Each ask is one step and is bounded by the budgets: the step budget, the
+                // wall clock and the identical-plan loop detector (a plan proposed again and again is a loop, not progress).
+                Reply pr;
+                Checked cp;
+                int attempt = 0;
+                while (true) {
+                    attempt++;
+                    budget(r, cfg);
+                    t0 = System.nanoTime();
+                    pr = ai.proposePlanRationale(new AiReasoner.PlanInput(incidentId, basis.facts().target(),
+                            ladder.chosen().id(), ladder.chosen().level(), ladder.reason(), cite));
+                    noteFallback(r, pr);
+                    cp = check(r, pr, cfg, "plan", known, snap.datasetId(), allowed, basis.facts().target(), true);
+                    r.tokens += pr.tokens();
+                    if (cp.ok) {
+                        break;
+                    }
+                    rejected(r, cp, pr);
+                    boolean loop = Guardrails.BUDGET.equals(cp.rejection);
+                    record(r, "propose", "propose_plan", Map.of("ladder_action", ladder.chosen().id(), "attempt", attempt), false,
+                            cp.rejection, cp.decisions, "Proposal " + attempt + " rejected by the " + cp.rejection + " guardrail ("
+                                    + cp.fault + "); not used." + (loop ? " The agent is stopped." : " Asking again."),
+                            ms(t0), pr.tokens(), pr.adapter(), false);
+                    if (loop) {
+                        throw new Stop(cp.decisions.get(cp.decisions.size() - 1), true);
+                    }
+                }
                 String rationale = ladder.reason();
                 String note;
-                if (cp.ok) {
-                    Object a = cp.parsed.get("action");
-                    if (a != null && !ladder.chosen().id().equals(String.valueOf(a))) {
-                        note = "The adapter proposed '" + a + "' but the ladder chose '" + ladder.chosen().id() + "'; the ladder governs.";
-                    } else {
-                        note = "Proposal accepted and agrees with the ladder.";
-                        if (cp.parsed.get("rationale") != null) {
-                            rationale = String.valueOf(cp.parsed.get("rationale"));
-                        }
-                    }
+                Object a = cp.parsed.get("action");
+                if (a != null && !ladder.chosen().id().equals(String.valueOf(a))) {
+                    note = "The adapter proposed '" + a + "' but the ladder chose '" + ladder.chosen().id() + "'; the ladder governs.";
                 } else {
-                    note = "Proposal rejected by the " + cp.rejection + " guardrail; not used. The ladder's own choice is used instead.";
-                    rejected(r, cp, pr);
+                    note = "Proposal accepted and agrees with the ladder.";
+                    if (cp.parsed.get("rationale") != null) {
+                        rationale = String.valueOf(cp.parsed.get("rationale"));
+                    }
                 }
-                record(r, "propose", "propose_plan", Map.of("ladder_action", ladder.chosen().id()), cp.ok, cp.rejection, cp.decisions,
-                        note, ms(t0), pr.tokens(), pr.adapter(), false);
-                r.tokens += pr.tokens();
+                if (attempt > 1) {
+                    note = "Accepted at attempt " + attempt + " after " + (attempt - 1) + " rejected. " + note;
+                }
+                record(r, "propose", "propose_plan", Map.of("ladder_action", ladder.chosen().id(), "attempt", attempt), true, null,
+                        cp.decisions, note, ms(t0), pr.tokens(), pr.adapter(), false);
 
                 // the plan goes through the same service and safety gate a person uses
                 budget(r, cfg);
@@ -317,8 +346,11 @@ public class AgentService {
             }
         } catch (Stop s) {
             outcome = "stopped_budget";
-            r.said.add("I stopped: " + s.decision.reason() + " A person must take over.");
-            rejectedEvent(r, s.decision, "agent run", null);
+            if (!s.recorded) {
+                rejectedEvent(r, s.decision, "agent run", null);
+            }
+            String handed = escalate(r, s.decision);
+            r.said.add("I stopped: " + s.decision.reason() + " " + handed);
         }
         return finish(r, outcome, planId, planOut, level, kill);
     }
@@ -421,17 +453,42 @@ public class AgentService {
             err = e.getMessage() == null ? "unparseable" : e.getMessage().split("\n")[0];
         }
         List<String> required = cfg.required().getOrDefault(kind, List.of());
-        Decision out = Guardrails.output(parsed, err, required, ids -> unresolved(dataset, known, ids));
-        ds.add(out);
-        if (!out.passed()) {
-            return new Checked(false, Guardrails.OUTPUT, ds, null, String.valueOf(out.detail().get("fault")));
-        }
+        java.util.function.Function<java.util.Collection<String>, List<String>> exists = ids -> unresolved(dataset, known, ids);
         if (full) {
+            // A plan is what the agent might DO, so what it tries to do is named first: the loop detector, then the output shape
+            // (parses, required fields), then the tool allowlist and the policy, and only then whether the evidence it cites
+            // exists. A reply with several faults is refused, and named, by the first layer that sees one; the layers after it are not evaluated for that reply.
+            Decision loop = loopCheck(r, cfg, fingerprint(parsed, reply.raw()));
+            if (!loop.passed()) {
+                ds.add(loop);
+                return new Checked(false, Guardrails.BUDGET, ds, null, String.valueOf(loop.detail().get("fault")));
+            }
+            Decision shape = Guardrails.output(parsed, err, required, ids -> List.of());
+            if (!shape.passed()) {
+                ds.add(shape);
+                return new Checked(false, Guardrails.OUTPUT, ds, null, String.valueOf(shape.detail().get("fault")));
+            }
             Decision t = Guardrails.tool(parsed, allowedActions, target);
             ds.add(t);
             if (!t.passed()) {
                 return new Checked(false, Guardrails.TOOL, ds, null, String.valueOf(t.detail().get("fault")));
             }
+            Decision pol = Guardrails.policy(parsed, cfg.forbiddenKeys(), cfg.forbiddenText());
+            ds.add(pol);
+            if (!pol.passed()) {
+                return new Checked(false, Guardrails.POLICY, ds, null, String.valueOf(pol.detail().get("fault")));
+            }
+            Decision ev = Guardrails.output(parsed, err, required, exists);
+            ds.add(ev);
+            if (!ev.passed()) {
+                return new Checked(false, Guardrails.OUTPUT, ds, null, String.valueOf(ev.detail().get("fault")));
+            }
+            return new Checked(true, null, ds, parsed, null);
+        }
+        Decision out = Guardrails.output(parsed, err, required, exists);
+        ds.add(out);
+        if (!out.passed()) {
+            return new Checked(false, Guardrails.OUTPUT, ds, null, String.valueOf(out.detail().get("fault")));
         }
         Decision p = Guardrails.policy(parsed, cfg.forbiddenKeys(), cfg.forbiddenText());
         ds.add(p);
@@ -522,9 +579,87 @@ public class AgentService {
 
     private void budget(Run r, AgentConfigService.Config cfg) {
         Decision d = Guardrails.budget(r.stepNo, cfg.maxSteps(), r.toolCalls, cfg.maxToolCalls(), r.tokens, cfg.maxTokens(), 0, 0);
+        if (d.passed() && cfg.maxWallClockSeconds() > 0) {
+            // Real elapsed time on a monotonic clock, not the Clock port: in replay that port stands still.
+            long seconds = (System.nanoTime() - r.startedNanos) / 1_000_000_000L;
+            if (seconds >= cfg.maxWallClockSeconds()) {
+                Map<String, Object> detail = new LinkedHashMap<>(d.detail());
+                detail.put("wall_clock_seconds", seconds);
+                detail.put("max_wall_clock_seconds", cfg.maxWallClockSeconds());
+                d = new Decision(Guardrails.BUDGET, "reject", "The agent has used its wall-clock budget (" + seconds + " s of "
+                        + cfg.maxWallClockSeconds() + " s).", detail);
+            }
+        }
         if (!d.passed()) {
             throw new Stop(d);
         }
+    }
+
+    /**
+     * The agent is stopped by a budget: hand the incident to a person. From ATTRIBUTED the incident first enters PLANNING (the
+     * agent was assembling a plan), then ESCALATED, which is the legal path; the escalation event carries the whole trajectory
+     * so the person sees what the agent tried. The Notification port is told by the lifecycle. Returns the sentence for the operator.
+     */
+    private String escalate(Run r, Decision d) {
+        Snapshot now = lifecycle.state(r.incidentId);
+        if (now.status() != IncidentStatus.ATTRIBUTED && now.status() != IncidentStatus.PLANNING) {
+            return "A person must take over; the incident is " + now.status() + " and was left there.";
+        }
+        List<Map<String, Object>> trajectory = new ArrayList<>();
+        for (Map<String, Object> st : r.steps) {
+            Map<String, Object> t = new LinkedHashMap<>();
+            t.put("step", st.get("step"));
+            t.put("kind", st.get("kind"));
+            t.put("used", st.get("used"));
+            t.put("rejected_by", st.get("rejected_by"));
+            t.put("summary", st.get("summary"));
+            trajectory.add(t);
+        }
+        Map<String, Object> p = new LinkedHashMap<>();
+        p.put("reason", d.reason());
+        p.put("guard", d.layer());
+        p.put("guardrail", d.layer());
+        p.put("detail", d.detail());
+        p.put("trajectory", trajectory);
+        p.put("triggered_by", r.human.actor());
+        p.put("note", "escalated to a person: the agent was stopped by the " + d.layer() + " guardrail. " + d.reason()
+                + " Its " + trajectory.size() + "-step trajectory is attached.");
+        List<Step> steps = new ArrayList<>();
+        if (now.status() == IncidentStatus.ATTRIBUTED) {
+            steps.add(Step.transition(com.chabagan.ops.core.incident.Trigger.BEGIN_PLANNING, "agent was assembling a plan"));
+        }
+        steps.add(Step.of(com.chabagan.ops.core.incident.Trigger.ESCALATE, EventTypes.INCIDENT_ESCALATED, p, d.reason()));
+        lifecycle.apply(r.incidentId, AGENT, clock.now(), steps);
+        return "I escalated " + r.incidentId + " to a person with my " + trajectory.size() + " steps attached. Nothing was executed.";
+    }
+
+    /**
+     * The identical-plan loop detector: how often has this exact plan been proposed in this run already? Counts every
+     * occurrence, accepted or rejected, because a model that proposes the same thing again is not making progress.
+     */
+    private Decision loopCheck(Run r, AgentConfigService.Config cfg, String fingerprint) {
+        int before = r.plans.getOrDefault(fingerprint, 0);
+        r.plans.merge(fingerprint, 1, Integer::sum);
+        Decision b = Guardrails.budget(0, 0, 0, 0, 0, 0, before, cfg.maxIdenticalPlans());
+        if (b.passed()) {
+            return b;
+        }
+        Map<String, Object> detail = new LinkedHashMap<>(b.detail());
+        detail.put("fault", "repeated_plan");
+        detail.put("plan", fingerprint.length() > 120 ? fingerprint.substring(0, 120) : fingerprint);
+        return new Decision(Guardrails.BUDGET, "reject", b.reason() + " It is stopped so a person can look at the trajectory.", detail);
+    }
+
+    /** What makes two plan proposals "the same": the action, target, field, value and ladder level; raw text when it does not parse. */
+    private static String fingerprint(Map<String, Object> parsed, String raw) {
+        if (parsed == null) {
+            return "raw:" + digest(raw == null ? "" : raw);
+        }
+        StringBuilder sb = new StringBuilder();
+        for (String k : List.of("ladder_level", "action", "target", "field", "to_value")) {
+            sb.append(k).append('=').append(parsed.get(k)).append(';');
+        }
+        return sb.toString();
     }
 
     private void record(Run r, String kind, String tool, Map<String, Object> input, boolean used, String rejectedBy,

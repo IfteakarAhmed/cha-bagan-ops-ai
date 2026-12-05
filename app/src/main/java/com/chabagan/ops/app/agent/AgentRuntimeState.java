@@ -1,8 +1,8 @@
 package com.chabagan.ops.app.agent;
 
 import com.chabagan.ops.app.store.Actor;
-import com.chabagan.ops.app.store.EventLog;
 import com.chabagan.ops.app.store.IncidentProjector;
+import com.chabagan.ops.core.audit.AuditStore;
 import com.chabagan.ops.core.incident.EventTypes;
 import com.chabagan.ops.core.observe.Clock;
 import com.chabagan.ops.core.safety.AutonomyOverrides;
@@ -22,10 +22,10 @@ public class AgentRuntimeState implements AutonomyOverrides {
 
     public static final String PLATFORM_STREAM = "platform:agent";
 
-    private final EventLog events;
+    private final AuditStore events;
     private final Clock clock;
 
-    public AgentRuntimeState(EventLog events, Clock clock) {
+    public AgentRuntimeState(AuditStore events, Clock clock) {
         this.events = events;
         this.clock = clock;
     }
@@ -33,13 +33,13 @@ public class AgentRuntimeState implements AutonomyOverrides {
     @Override
     public boolean killSwitch() {
         return events.latest(PLATFORM_STREAM, EventTypes.KILL_SWITCH_CHANGED)
-                .map(e -> e.payload().path("on").asBoolean(false)).orElse(false);
+                .map(e -> Boolean.TRUE.equals(e.payload().get("on"))).orElse(false);
     }
 
     @Override
     public Optional<Level> levelFor(String incidentId) {
         return events.latest(IncidentProjector.stream(incidentId), EventTypes.AUTONOMY_CHANGED)
-                .map(e -> Level.parse(e.payload().path("to").asText()));
+                .map(e -> Level.parse(String.valueOf(e.payload().get("to"))));
     }
 
     public Map<String, Object> setKillSwitch(boolean on, String reason, Actor who) {
@@ -49,7 +49,7 @@ public class AgentRuntimeState implements AutonomyOverrides {
         p.put("before", before);
         p.put("reason", reason);
         p.put("note", "kill switch " + (on ? "ON: every incident is at L0 (observe only)" : "OFF") + " - " + reason);
-        var e = events.append(PLATFORM_STREAM, "platform", EventTypes.KILL_SWITCH_CHANGED, p, who, clock.now());
+        var e = events.append(PLATFORM_STREAM, "platform", EventTypes.KILL_SWITCH_CHANGED, p, who.actor(), who.role(), clock.now());
         return Map.of("kill_switch", on, "before", before, "event_id", e.id(), "recorded_by", who.actor());
     }
 }

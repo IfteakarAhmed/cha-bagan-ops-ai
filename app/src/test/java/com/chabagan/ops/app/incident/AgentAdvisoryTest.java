@@ -43,9 +43,10 @@ class AgentAdvisoryTest {
         stub = new StubLlm();
         String yaml = Files.readString(Path.of("../config/agent.yaml").toAbsolutePath().normalize());
         yaml = yaml.replace("adapter: rules ", "adapter: llm   ")
-                .replace("base_url: https://generativelanguage.googleapis.com/v1beta/openai/", "base_url: " + stub.baseUrl())
-                .replace("api_key_env: LLM_API_KEY", "api_key_env: HOME")
-                .replace("timeout_seconds: 15", "timeout_seconds: 1");
+                // whatever endpoint, key variable and timeout the committed config names, the test talks to its stub only
+                .replaceFirst("base_url: \\S+", "base_url: " + stub.baseUrl())
+                .replaceFirst("api_key_env: \\S+", "api_key_env: HOME")
+                .replaceFirst("timeout_seconds: \\d+", "timeout_seconds: 1");
         Path f = Files.createTempFile("agent-advisory", ".yaml");
         Files.writeString(f, yaml);
         r.add("ops.agent.path", f::toString);

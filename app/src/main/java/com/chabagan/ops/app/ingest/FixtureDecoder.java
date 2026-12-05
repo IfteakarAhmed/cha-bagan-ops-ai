@@ -153,6 +153,7 @@ public class FixtureDecoder {
         requireUniqueIds("trace_spans", spansU.kept(), TraceSpan::id);
 
         List<ConfigRevision> revisions = decodeRevisions(root.get("config_revisions"), dir);
+        revisions.addAll(deriveRevisions(root.get("change_events"), dir, revisions));
         Dedup.Result<ConfigRevision> revU = Dedup.unique(revisions, r -> String.join("|", s(r.repository()), r.path(),
                 s(r.field()), s(r.commitSha()), s(r.objectKind()), s(r.objectName())));
         dropped.put("config_revisions", revU.dropped());
@@ -445,6 +446,71 @@ public class FixtureDecoder {
                     r.path("is_emergency").asBoolean(false), flags));
         }
         return out;
+    }
+
+    /** Flag on a revision that was not in the fixture's own config_revisions but read from a git change event. */
+    public static final String DERIVED_FROM_CHANGE_EVENT = "derived_from_change_event";
+
+    /**
+     * Advanced fixtures carry no config_revisions: the same fact arrives as a {@code git} change event with the object
+     * path, the field and the before and after values. Each such event that names a LISTED object (exact path, never the
+     * nearest one) and carries a field, a commit and both values becomes a revision record, flagged
+     * {@code derived_from_change_event:CHG-...}. The change event itself is kept unchanged and is still the source; this only
+     * lets the attribution, the safety gate and the simulated cluster read the change the way they read a Part I revision.
+     * A revision the fixture already declares (same repository, path, field, commit) is not derived again. The commit message
+     * is carried over as data: it is untrusted text and is never read as an instruction.
+     */
+    private List<ConfigRevision> deriveRevisions(JsonNode node, Directory dir, List<ConfigRevision> declared) {
+        List<ConfigRevision> out = new ArrayList<>();
+        if (node == null || !node.isArray()) {
+            return out;
+        }
+        Set<String> have = new LinkedHashSet<>();
+        declared.forEach(r -> have.add(String.join("|", s(r.repository()), r.path(), s(r.field()), s(r.commitSha()))));
+        for (JsonNode e : node) {
+            if (!"git".equals(text(e.get("source"))) || !e.hasNonNull("path") || !e.hasNonNull("field")
+                    || !e.hasNonNull("current") || !e.hasNonNull("previous")) {
+                continue;
+            }
+            String repo = text(e.hasNonNull("repo") ? e.get("repo") : e.get("repository"));
+            String path = text(e.get("path"));
+            String sha = text(e.hasNonNull("sha") ? e.get("sha") : e.get("commit_sha"));
+            var obj = dir.objectAt(repo, path);
+            if (obj.isEmpty() || sha == null || !have.add(String.join("|", s(obj.get().repository()), path, text(e.get("field")), sha))) {
+                continue;
+            }
+            Set<String> flags = flags();
+            Instant at = time(e.get("at"), "change_events.at", flags);
+            String field = text(e.get("field"));
+            Map<String, Object> detail = new TreeMap<>();
+            e.fields().forEachRemaining(f -> {
+                if (!f.getKey().equals("source") && !f.getKey().equals("at")) {
+                    detail.put(f.getKey(), plain(f.getValue()));
+                }
+            });
+            String chg = "CHG-" + hash("git|" + at + "|" + json(detail)).substring(0, 12);
+            flags.add(DERIVED_FROM_CHANGE_EVENT + ":" + chg);
+            out.add(new ConfigRevision("CFG-" + hash(String.join("|", s(obj.get().repository()), path, s(field), s(sha))).substring(0, 12),
+                    obj.get().repository(), path, obj.get().kind(), obj.get().name(), field, text(e.get("previous")),
+                    text(e.get("current")), sha, text(e.get("author")), at, null, syncedAt(node, sha), text(e.get("message")),
+                    e.path("is_emergency").asBoolean(false), flags));
+        }
+        return out;
+    }
+
+    /** When a gitops event names this commit as the synced revision and succeeded, that is when it took effect in the cluster. */
+    private Instant syncedAt(JsonNode events, String sha) {
+        Instant best = null;
+        for (JsonNode g : events) {
+            if ("gitops".equals(text(g.get("source"))) && sha.equals(text(g.get("revision")))
+                    && "Succeeded".equalsIgnoreCase(text(g.get("result")))) {
+                Instant t = time(g.get("at"), "change_events.at", flags());
+                if (t != null && (best == null || t.isBefore(best))) {
+                    best = t;
+                }
+            }
+        }
+        return best;
     }
 
     private List<ChangeEvent> decodeChanges(JsonNode node, Directory dir) {

@@ -9,6 +9,10 @@ import com.chabagan.ops.app.store.IncidentRepository;
 import com.chabagan.ops.core.incident.EventTypes;
 import com.chabagan.ops.core.incident.IllegalTransitionException;
 import com.chabagan.ops.core.incident.Incident;
+import com.chabagan.ops.core.incident.Permission;
+import com.chabagan.ops.core.notify.Notification;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import com.chabagan.ops.core.incident.Snapshot;
 import com.chabagan.ops.core.incident.Transition;
 import com.chabagan.ops.core.incident.Trigger;
@@ -31,6 +35,8 @@ import org.springframework.stereotype.Service;
  */
 @Service
 public class IncidentLifecycle {
+
+    private static final Logger log = LoggerFactory.getLogger(IncidentLifecycle.class);
 
     /** One step of a command: an optional domain event and an optional trigger. */
     public record Step(Trigger trigger, String eventType, Map<String, Object> payload, String reason, String idempotencyKey) {
@@ -65,9 +71,13 @@ public class IncidentLifecycle {
     private final IncidentProjector projector;
     private final TransactionTemplate tx;
     private final TransactionTemplate isolated;
+    private final Notification notifier;
+    private final RolesConfig roles;
 
     public IncidentLifecycle(EventLog events, IncidentRepository incidents, IncidentProjector projector,
-            PlatformTransactionManager tm) {
+            PlatformTransactionManager tm, Notification notifier, RolesConfig roles) {
+        this.notifier = notifier;
+        this.roles = roles;
         this.events = events;
         this.incidents = incidents;
         this.projector = projector;
@@ -103,12 +113,44 @@ public class IncidentLifecycle {
      */
     public Applied apply(String incidentId, Actor who, Instant at, List<Step> steps) {
         try {
-            return tx.execute(s -> run(incidentId, who, at, steps));
+            Applied applied = tx.execute(s -> run(incidentId, who, at, steps));
+            tellPeople(applied, at);
+            return applied;
         } catch (Refusal r) {
             if (!TransactionSynchronizationManager.isActualTransactionActive()) {
                 isolated.executeWithoutResult(s -> record(incidentId, who, at, r));
             }
             throw r.error;
+        }
+    }
+
+    /**
+     * Observer: an escalation or an approval request is something a person must act on, so the Notification port is told,
+     * whoever caused it. Best effort by contract: a notifier that fails is logged and never undoes or stops the handling.
+     */
+    private void tellPeople(Applied applied, Instant at) {
+        for (EventLog.Stored e : applied.events()) {
+            boolean escalated = EventTypes.INCIDENT_ESCALATED.equals(e.type());
+            if (!escalated && !EventTypes.APPROVAL_REQUESTED.equals(e.type())) {
+                continue;
+            }
+            try {
+                String id = e.payload().path("incident_id").asText(applied.incident().incidentId());
+                var holders = roles.current().holders(escalated ? Permission.RESUME : Permission.APPROVE);
+                String note = e.payload().path("note").asText(e.type());
+                Map<String, Object> detail = new LinkedHashMap<>();
+                detail.put("event_id", e.id());
+                detail.put("event_type", e.type());
+                detail.put("actor", e.actor());
+                if (e.payload().has("trajectory")) {
+                    detail.put("trajectory_steps", e.payload().get("trajectory").size());
+                }
+                notifier.notify(new Notification.Notice(id, e.type(), List.copyOf(holders),
+                        escalated ? id + " needs a person: automatic handling stopped" : id + " is waiting for approval",
+                        note, at, detail));
+            } catch (RuntimeException ex) {
+                log.warn("notification for {} failed and was skipped: {}", e.type(), ex.toString());
+            }
         }
     }
 
