@@ -29,7 +29,7 @@ public final class AttributionTestSupport {
     public static void clean(JdbcTemplate jdbc) {
         jdbc.update("DELETE FROM datasets");
         jdbc.execute("TRUNCATE corrections, incidents, events");
-        jdbc.execute("TRUNCATE outbox, idempotency_keys, sim_objects, sim_changes");
+        jdbc.execute("TRUNCATE outbox, idempotency_keys, sim_objects, sim_changes, git_prs");
     }
 
     public static JsonNode json(MvcResult r) throws Exception {

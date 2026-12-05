@@ -37,6 +37,8 @@ ops:
     path: ${LADDER_PATH:config/ladder.yaml}            # R4 recovery ladder: rungs, classifications, policy conditions; re-read when the file changes
   safety:
     path: ${SAFETY_PATH:config/safety.yaml}            # R4 safety chain: guard order, human-recency minutes, patterns, blast-radius limit
+  gitops:
+    path: ${GITOPS_PATH:config/gitops.yaml}            # B5 git remediation: branch names, CI rules, sync timeout; re-read when the file changes
   verification:
     path: ${VERIFICATION_PATH:config/verification.yaml}  # A9: recovery threshold, minimum post-action data, escalation, labelled simulated profile
     auto: ${VERIFICATION_AUTO:true}                     # the worker re-measures right after an execution
@@ -45,7 +47,9 @@ ops:
   clock:
     mode: ${CLOCK_MODE:fixture}                        # fixture (now = decision_time else window.end) | system
   remediation:
-    adapter: ${REMEDIATION_ADAPTER:simulated}          # simulated (Postgres-backed cluster); git-pr arrives with P15. Read on every call.
+    adapter: ${REMEDIATION_ADAPTER:simulated}          # simulated (Postgres-backed cluster) | git (real local git repository + simulated GitOps controller, config/gitops.yaml). Read on every call.
+    git:
+      root: ${REMEDIATION_GIT_ROOT:}                   # overrides gitops.root of config/gitops.yaml (default managed-config/ at the repository root)
   worker:
     enabled: false                                     # true only under the worker profile: the API process never executes
     poll-ms: ${WORKER_POLL_MS:500}

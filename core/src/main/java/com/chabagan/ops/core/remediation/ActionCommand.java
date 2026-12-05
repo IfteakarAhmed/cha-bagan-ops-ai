@@ -9,9 +9,19 @@ import java.util.List;
  * dataset of the scenario). Time is the Clock port's, passed in.
  */
 public record ActionCommand(String scope, String objectRef, String idempotencyKey, String actionId, String action,
-        List<FieldEdit> edits, String actor, Instant at, boolean marker) {
+        List<FieldEdit> edits, String actor, Instant at, boolean marker, RemediationContext context) {
 
     public ActionCommand {
         edits = List.copyOf(edits);
+    }
+
+    /** A command with no repository context (the simulated cluster needs none). */
+    public ActionCommand(String scope, String objectRef, String idempotencyKey, String actionId, String action,
+            List<FieldEdit> edits, String actor, Instant at, boolean marker) {
+        this(scope, objectRef, idempotencyKey, actionId, action, edits, actor, at, marker, null);
+    }
+
+    public ActionCommand withContext(RemediationContext c) {
+        return new ActionCommand(scope, objectRef, idempotencyKey, actionId, action, edits, actor, at, marker, c);
     }
 }

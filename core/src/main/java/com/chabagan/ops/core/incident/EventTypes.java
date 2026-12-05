@@ -41,6 +41,18 @@ public final class EventTypes {
     /** R5: an executed action was taken back and the prior values restored. */
     public static final String ACTION_UNDONE = "action_undone";
 
+    // Git remediation (slice B5). Produced by the Git remediation adapter, recorded by the worker, in this order.
+    public static final String PR_OPENED = "pr_opened";
+    public static final String CI_PASSED = "ci_passed";
+    public static final String CI_FAILED = "ci_failed";
+    public static final String PR_MERGED = "pr_merged";
+    /** The (simulated) GitOps controller applied the merged commit: the deployed pointer moved. */
+    public static final String SYNC_APPLIED = "sync_applied";
+    /** The controller's desired state differs from what Git says: recorded, never overwritten; a person decides. */
+    public static final String CONFIG_CONFLICT = "config_conflict";
+    /** A step after the branch was created failed: the pull request was closed, the branch deleted, the state restored. */
+    public static final String REMEDIATION_COMPENSATED = "remediation_compensated";
+
     // Agent (slice C2). Actor "agent" for steps; people for autonomy and kill-switch changes.
     public static final String AGENT_STEP = "agent_step";
     public static final String AGENT_INPUT_FLAGGED = "agent_input_flagged";

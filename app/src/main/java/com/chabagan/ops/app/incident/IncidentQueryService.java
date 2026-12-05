@@ -35,9 +35,12 @@ public class IncidentQueryService {
     private final IndicatorService indicators;
     private final SloConfigService slo;
     private final ObjectMapper mapper;
+    private final com.chabagan.ops.app.remediation.git.RemediationReport remediation;
 
     public IncidentQueryService(IncidentRepository incidents, EventLog events, DatasetRepository datasets,
-            IndicatorService indicators, SloConfigService slo, ObjectMapper mapper) {
+            IndicatorService indicators, SloConfigService slo, ObjectMapper mapper,
+            com.chabagan.ops.app.remediation.git.RemediationReport remediation) {
+        this.remediation = remediation;
         this.incidents = incidents;
         this.events = events;
         this.datasets = datasets;
@@ -59,6 +62,7 @@ public class IncidentQueryService {
         out.put("closure", parse(inc.closure()));
         out.put("attribution", attribution(stream));
         out.put("plans", plans(stream));
+        out.put("remediation", remediation.summary(incidentId));
         out.put("indicator", indicator(inc, who));
         out.put("history", stream.stream().map(this::entry).toList());
         return out;

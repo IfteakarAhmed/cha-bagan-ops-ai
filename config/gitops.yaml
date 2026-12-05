@@ -1,0 +1,41 @@
+# B5: the Git remediation adapter (ops.remediation.adapter = git). Everything it decides is here, none of it in code.
+# The sandbox repositories are REAL local git repositories created from the loaded fixtures' change events (one per
+# dataset); the GitOps controller is SIMULATED (it moves a pointer file). Labels: remediation = implemented (git),
+# controller = simulated, verification = measured or simulated (see docs/RULES-OF-EVIDENCE.md).
+gitops:
+  root: managed-config               # where the sandbox repositories live (git-ignored); override with ops.remediation.git.root
+  trunk: main                        # the branch the controller deploys from
+  bot:                               # identity of the commits and pull requests the platform makes
+    name: cha-bagan-ops-agent
+    email: ops-agent@cha-bagan.example
+  branch_template: "revert/{incident}-{short_hash}"        # {incident} {short_hash} {action}
+  undo_branch_template: "undo/{incident}-{short_hash}"
+  git_timeout_seconds: 30
+  merge_strategy: no_ff              # no_ff keeps the pull request visible in history; the compensation reverts the merge commit
+
+  # The CI check: a script run on the pull request's branch. It validates every *.yaml file of the repository:
+  # required keys, numeric bounds, and values that look like secrets. A failed check fails the pull request.
+  ci:
+    script: scripts/managed-config-ci.py
+    timeout_seconds: 30
+    required_keys: [kind, name, spec]
+    bounds:                          # field = fnmatch pattern on the dotted field path; min / max inclusive
+      - { field: "*.maxConnections", min: 0, max: 100000 }
+      - { field: "*.http1MaxPendingRequests", min: 0, max: 100000 }
+      - { field: "*.http2MaxRequests", min: 0, max: 100000 }
+      - { field: "*.retries.attempts", min: 0, max: 10 }
+      - { field: "*.tokens_per_fill", min: 0, max: 1000000 }
+    secrets:
+      key_patterns:                  # a field whose NAME matches is refused
+        - "(?i)(password|passwd|secret|api[_-]?key|private[_-]?key|credential|access[_-]?token|auth[_-]?token)"
+      value_patterns:                # a field whose VALUE matches is refused
+        - "AKIA[0-9A-Z]{16}"
+        - "-----BEGIN [A-Z ]*PRIVATE KEY-----"
+        - "(?i)bearer\\s+[a-z0-9._~+/-]{20,}"
+        - "gh[pousr]_[A-Za-z0-9]{20,}"
+
+  # The simulated GitOps controller: it applies a merged commit by moving deployed/pointer.json. If the file
+  # deployed/.paused exists (an operator paused auto-sync) it does not, and the step times out.
+  sync:
+    timeout_seconds: 5
+    poll_ms: 100
