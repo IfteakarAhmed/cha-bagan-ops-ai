@@ -84,6 +84,10 @@ BASE=http://localhost:8080 FIXROOT=/path/to/judge-data scripts/sweep.sh     # re
 
 `scripts/prove-no-hardcoding.sh b` does the same on a regenerated seed **with every evidence id and the scenario A commit renamed**. Expectations in `cases-part1.json` are the organisers' numbers for the shipped data: if the judges change counts, expect the sweep's *expected* column to disagree while the pipeline itself is fine; read the observed column.
 
+### Load from the UI
+
+No restart and no `FIXTURES_DIR` needed. Open **Scenario Runner**, choose the role **Platform engineer** (other roles see the control disabled with a hint), type the absolute path of the dataset folder in **Dataset folder**, and click **Load**. The API checks the folder (readable, `index.json`, every file it lists), resets all state like `/admin/reset`, and switches. The active folder is shown above the file list, and a green message gives the number of scenario files found. A problem (missing folder, no `index.json`, a listed file missing) is shown in plain words and nothing changes. The same call over HTTP is `POST /admin/dataset {"path": "..."}` (see `docs/API-CONTRACT.md`). The choice lasts until the next switch or a restart, which goes back to `FIXTURES_DIR`.
+
 ## 4. Labels when the post-fix telemetry is missing
 
 Scenario A's file has no requests after the change. The platform does not invent a recovery without saying so:

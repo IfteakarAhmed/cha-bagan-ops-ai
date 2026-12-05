@@ -149,6 +149,15 @@ Success responses share `{ incident_id, status, event: {id, type, actor, role, a
 | POST | `/incidents/{id}/resume` | resume | `reason` | `{…}` | 400, 403, 404, 409 |
 | POST | `/incidents/{id}/reopen` | reopen | `reason` | `{…}` | 400, 403, 404, 409 |
 | POST | `/admin/reset` | reset | none | `{reset, removed:{…}, next_incident_id, note}` | 403 |
+| POST | `/admin/dataset` | reset | `path` (absolute folder) | `{active_dataset, reset, scenarios:[…]}` | 400, 403 |
+
+**`POST /admin/dataset`.** Switches the fixtures folder at runtime, with no restart. Same permission as `/admin/reset` (Platform engineer only; other roles get `403 FORBIDDEN_ROLE`). The folder is checked first: it must be an absolute path to a readable folder with an `index.json` whose listed scenario and variant files exist and are valid JSON. Any problem is `400 INVALID_INPUT` with a plain-language `message`, and the current dataset and all state stay untouched. On success all state is reset exactly like `/admin/reset`, then replay and `GET /scenarios` read from the new folder. `GET /scenarios` returns the folder as `fixtures_dir` and as the alias `active_dataset`. The change lasts until the next switch or restart; at startup `FIXTURES_DIR` applies again.
+
+```
+POST /admin/dataset   {"path": "/data/judge-fixtures"}
+200 {"active_dataset": "/data/judge-fixtures", "reset": true, "scenarios": [{"path": "corrected/scenario-A.compact.json", …}]}
+400 {"error": "INVALID_INPUT", "message": "The folder has no index.json. A dataset folder needs the same layout as fixtures/.", "detail": {"path": "/data/x"}}
+```
 
 **Scope of plans, approvals, actions.** Plans come from the recovery ladder and pass the safety chain (§4.4). Approvals and the rest
 record the decision, check role, idempotency, approval and state, and move the status. **Actions are queued, not executed, by the

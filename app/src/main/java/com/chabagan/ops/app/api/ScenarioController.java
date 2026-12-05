@@ -61,6 +61,7 @@ public class ScenarioController {
         }
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("fixtures_dir", files.root().toString());
+        body.put("active_dataset", files.root().toString());
         body.put("scenarios", out);
         return body;
     }

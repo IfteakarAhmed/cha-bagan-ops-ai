@@ -271,6 +271,9 @@ function hydrateDetail(inc: IncidentDetail): IncidentDetail {
   }
 }
 
+// Fake active dataset folder for POST /admin/dataset (paths containing 'missing', 'nope' or 'noindex' fail, like the API).
+let mockDatasetDir = 'fixtures/ (mock)'
+
 function scenarios(): ScenarioFile[] {
   return DATASETS.map((d) => ({
     path: d.file,
@@ -484,7 +487,17 @@ async function route(req: Req): Promise<unknown> {
     }
   if (method === 'GET' && path === '/services') return { dataset_id: null, directory_source: 'mock', services: SERVICES }
   if (path === '/slo') return method === 'GET' ? slo : putSlo(body as SloPatch)
-  if (method === 'GET' && path === '/scenarios') return { fixtures_dir: 'fixtures/ (mock)', scenarios: scenarios() }
+  if (method === 'GET' && path === '/scenarios') return { fixtures_dir: mockDatasetDir, active_dataset: mockDatasetDir, scenarios: scenarios() }
+  if (method === 'POST' && path === '/admin/dataset') {
+    requirePerm(req, 'load_dataset')
+    const dir = String((body as { path?: unknown } | undefined)?.path ?? '').trim()
+    const bad = (message: string) => new ApiError(400, { error: 'INVALID_INPUT', message, detail: { path: dir } })
+    if (!dir.startsWith('/')) throw bad('Use an absolute path (starting with /), not a relative one.')
+    if (dir.includes('missing') || dir.includes('nope')) throw bad(`The folder does not exist: ${dir}`)
+    if (dir.includes('noindex')) throw bad('The folder has no index.json. A dataset folder needs the same layout as fixtures/.')
+    mockDatasetDir = dir
+    return { active_dataset: dir, reset: true, scenarios: scenarios() }
+  }
   if (method === 'POST' && path === '/scenarios/replay') return replay(query?.file ?? '')
   if (method === 'GET' && seg[0] === 'scenarios' && seg[2] === 'indicator') {
     const ds = byDataset(seg[1])

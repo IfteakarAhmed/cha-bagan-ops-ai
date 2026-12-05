@@ -1,6 +1,7 @@
 package com.chabagan.ops.app.api;
 
 import com.chabagan.ops.app.incident.AdminResetService;
+import com.chabagan.ops.app.incident.DatasetSwitchService;
 import com.chabagan.ops.app.store.Actor;
 import com.chabagan.ops.core.incident.IncidentCommand;
 import com.chabagan.ops.core.incident.Permission;
@@ -23,8 +24,13 @@ public class IncidentCommandController {
     private final ObjectMapper mapper;
     private final AdminResetService reset;
     private final RoleGuard roles;
+    private final DatasetSwitchService datasets;
+    private final ScenarioController scenarios;
 
-    public IncidentCommandController(IncidentCommand commands, AdminResetService reset, RoleGuard roles, ObjectMapper mapper) {
+    public IncidentCommandController(IncidentCommand commands, AdminResetService reset, RoleGuard roles, ObjectMapper mapper,
+            DatasetSwitchService datasets, ScenarioController scenarios) {
+        this.datasets = datasets;
+        this.scenarios = scenarios;
         this.commands = commands;
         this.mapper = mapper;
         this.reset = reset;
@@ -110,5 +116,20 @@ public class IncidentCommandController {
             @RequestHeader(name = "X-Role", required = false) String role) {
         roles.require(Actor.of(actor, role), Permission.RESET);
         return reset.reset();
+    }
+
+    /** Loads a judge-supplied dataset folder at runtime. Same permission as /admin/reset. */
+    @PostMapping("/admin/dataset")
+    public Map<String, Object> dataset(@RequestHeader(name = "X-Actor", required = false) String actor,
+            @RequestHeader(name = "X-Role", required = false) String role, @RequestBody(required = false) JsonNode body) {
+        roles.require(Actor.of(actor, role), Permission.RESET);
+        JsonNode p = body == null ? null : body.get("path");
+        if (p == null || !p.isTextual()) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "invalid_input", "Field 'path' is required and must be text",
+                    Map.of("field", "path"));
+        }
+        Map<String, Object> out = new java.util.LinkedHashMap<>(datasets.load(p.asText()));
+        out.put("scenarios", scenarios.scenarios().get("scenarios"));
+        return out;
     }
 }

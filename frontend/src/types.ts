@@ -230,6 +230,7 @@ export interface ScenarioFile {
 }
 export interface ScenariosResponse {
   fixtures_dir: string
+  active_dataset?: string
   scenarios: ScenarioFile[]
 }
 export interface ReplayResult {
@@ -819,4 +820,9 @@ export interface RemediationReport {
   labels: RemediationLabels
   pull_requests: PullRequest[]
   note?: string | null
+}
+
+export interface DatasetLoadResult {
+  active_dataset: string
+  scenarios: ScenarioFile[]
 }

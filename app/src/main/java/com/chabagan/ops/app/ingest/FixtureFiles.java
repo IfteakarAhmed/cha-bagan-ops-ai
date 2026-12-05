@@ -13,6 +13,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
@@ -30,21 +31,101 @@ public class FixtureFiles {
     public record FixtureFile(String path, String datasetId, boolean replayable, Optional<IndexEntry> index) {
     }
 
-    private final Path configuredRoot;
+    private final AtomicReference<Path> configuredRoot;
     private final ObjectMapper mapper;
 
     public FixtureFiles(@Value("${ops.fixtures.dir}") String dir, ObjectMapper mapper) {
-        this.configuredRoot = PathResolver.resolve(dir);
+        this.configuredRoot = new AtomicReference<>(PathResolver.resolve(dir));
         this.mapper = mapper;
     }
 
     public Path root() {
         try {
-            return configuredRoot.toRealPath();
+            return configuredRoot.get().toRealPath();
         } catch (IOException e) {
             throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "fixtures_unavailable",
-                    "The fixtures folder is not readable", Map.of("dir", configuredRoot.toString()));
+                    "The fixtures folder is not readable", Map.of("dir", configuredRoot.get().toString()));
         }
+    }
+
+    /**
+     * Checks that a folder can replace the fixtures folder: absolute, readable, with an index.json whose listed files exist.
+     * Throws a 400 {@code INVALID_INPUT} in plain words; changes nothing. Returns the real path.
+     */
+    public Path validateDataset(String path) {
+        if (path == null || path.isBlank()) {
+            throw badDataset("Enter the absolute path of the dataset folder.", path);
+        }
+        Path p;
+        try {
+            p = Path.of(path.trim());
+        } catch (RuntimeException e) {
+            throw badDataset("That is not a valid folder path.", path);
+        }
+        if (!p.isAbsolute()) {
+            throw badDataset("Use an absolute path (starting with /), not a relative one.", path);
+        }
+        if (!Files.exists(p)) {
+            throw badDataset("The folder does not exist: " + p, path);
+        }
+        if (!Files.isDirectory(p) || !Files.isReadable(p)) {
+            throw badDataset("The path is not a readable folder: " + p, path);
+        }
+        Path dir;
+        try {
+            dir = p.toRealPath();
+        } catch (IOException e) {
+            throw badDataset("The folder cannot be read: " + p, path);
+        }
+        Path index = dir.resolve("index.json");
+        if (!Files.isRegularFile(index) || !Files.isReadable(index)) {
+            throw badDataset("The folder has no index.json. A dataset folder needs the same layout as fixtures/.", path);
+        }
+        JsonNode doc;
+        try {
+            doc = mapper.readTree(index.toFile());
+        } catch (IOException e) {
+            throw badDataset("index.json is not valid JSON.", path);
+        }
+        if (doc == null || !doc.isObject()) {
+            throw badDataset("index.json must be a JSON object with a 'scenarios' list.", path);
+        }
+        int listed = 0;
+        List<String> missing = new ArrayList<>();
+        for (String section : List.of("scenarios", "variants")) {
+            for (JsonNode e : doc.path(section)) {
+                if (!e.hasNonNull("file")) {
+                    throw badDataset("An entry in index.json '" + section + "' has no 'file'.", path);
+                }
+                listed++;
+                Path f = dir.resolve(e.get("file").asText()).normalize();
+                if (!f.startsWith(dir) || !Files.isRegularFile(f) || !Files.isReadable(f)) {
+                    missing.add(e.get("file").asText());
+                    continue;
+                }
+                try {
+                    mapper.readTree(f.toFile());
+                } catch (IOException ex) {
+                    throw badDataset("The file '" + e.get("file").asText() + "' is not valid JSON.", path);
+                }
+            }
+        }
+        if (listed == 0) {
+            throw badDataset("index.json lists no scenarios.", path);
+        }
+        if (!missing.isEmpty()) {
+            throw badDataset("index.json lists files that are missing or unreadable: " + String.join(", ", missing), path);
+        }
+        return dir;
+    }
+
+    /** Makes a validated folder the one replay and the scenario list read from. */
+    public void activate(Path dir) {
+        configuredRoot.set(dir);
+    }
+
+    private static ApiException badDataset(String message, String path) {
+        return new ApiException(HttpStatus.BAD_REQUEST, "invalid_dataset", message, Map.of("path", String.valueOf(path)));
     }
 
     /** Validates a path under the fixtures root; never follows {@code ..} or a symlink out of it. */

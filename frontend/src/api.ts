@@ -24,6 +24,7 @@ import type {
   ReasonPayload,
   ReplayResult,
   Role,
+  DatasetLoadResult,
   ScenariosResponse,
   ServicesResponse,
   SloConfig,
@@ -144,6 +145,7 @@ export const api = {
   getSlo: () => call<SloConfig>('GET', '/slo'),
   putSlo: (patch: SloPatch) => call<SloPutResponse>('PUT', '/slo', { body: patch }),
   scenarios: () => call<ScenariosResponse>('GET', '/scenarios'),
+  loadDataset: (path: string) => call<DatasetLoadResult>('POST', '/admin/dataset', { body: { path } }),
   replay: (file: string) => call<ReplayResult>('POST', '/scenarios/replay', { query: { file } }),
   indicator: (datasetId: string, service?: string) =>
     call<IndicatorResponse>('GET', `/scenarios/${enc(datasetId)}/indicator`, { query: { service } }),

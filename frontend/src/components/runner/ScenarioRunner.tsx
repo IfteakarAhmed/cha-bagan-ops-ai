@@ -1,5 +1,6 @@
 import { useState } from 'react'
-import { api, MOCK_PANEL, toErrorInfo, type ErrorInfo } from '../../api'
+import { api, getRole, MOCK_PANEL, toErrorInfo, type ErrorInfo } from '../../api'
+import { roleBlock } from '../../lib/perms'
 import { usePoll } from '../../hooks/usePoll'
 import type { ReplayResult } from '../../types'
 import { Badge } from '../ui/Badge'
@@ -18,6 +19,32 @@ export function ScenarioRunner({ onOpenIncident }: { onOpenIncident: (id: string
   const [busy, setBusy] = useState<{ path: string; phase: 'replaying' | 'opening' } | null>(null)
   const [result, setResult] = useState<ReplayResult | null>(null)
   const [error, setError] = useState<ErrorInfo | null>(null)
+  const [folder, setFolder] = useState('')
+  const [loading, setLoading] = useState(false)
+  const [loadError, setLoadError] = useState<ErrorInfo | null>(null)
+  const [loaded, setLoaded] = useState<string | null>(null)
+  const loadBlock = roleBlock(getRole(), 'load_dataset')
+
+  // Load a judge-supplied dataset folder (POST /admin/dataset). The API resets all state, then the list is read again.
+  async function loadDataset() {
+    setLoading(true)
+    setLoadError(null)
+    setLoaded(null)
+    try {
+      const r = await api.loadDataset(folder.trim())
+      setSelected(null)
+      setResult(null)
+      setError(null)
+      list.refresh()
+      const msg = `Dataset loaded: ${r.scenarios.length} scenario file${r.scenarios.length === 1 ? '' : 's'} found in ${r.active_dataset}.`
+      setLoaded(msg)
+      toast.success(msg)
+    } catch (e) {
+      setLoadError(toErrorInfo(e))
+    } finally {
+      setLoading(false)
+    }
+  }
 
   // A..R order; fixtures without a scenario letter go last.
   const scenarios = [...(list.data?.scenarios ?? [])].sort(
@@ -64,6 +91,28 @@ export function ScenarioRunner({ onOpenIncident }: { onOpenIncident: (id: string
             {busy?.phase === 'opening' ? 'Opening incident…' : busy ? 'Running…' : 'Run scenario A end to end'}
           </Button>
           <span className="text-xs text-slate-300">New here? Start with this. It loads the data, finds the cause and opens the incident for you.</span>
+        </div>
+        <div className="mb-3 space-y-2 rounded-lg border border-slate-600/40 bg-slate-900/40 p-3">
+          <div className="text-xs text-slate-300">
+            Active dataset folder: <span className="break-all font-mono text-sky-200" data-testid="active-dataset">{list.data?.active_dataset ?? list.data?.fixtures_dir ?? '…'}</span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              value={folder}
+              onChange={(e) => setFolder(e.target.value)}
+              placeholder="Dataset folder, absolute path (e.g. /data/new-fixtures)"
+              aria-label="Dataset folder"
+              disabled={!!loadBlock || loading}
+              className="min-w-[14rem] flex-1 rounded-md border border-slate-600 bg-slate-950/60 px-2.5 py-1.5 font-mono text-xs text-slate-100 disabled:opacity-50"
+            />
+            <Button disabled={!!loadBlock || loading || !folder.trim()} title={loadBlock ?? 'Validates the folder, resets all state, then switches to it'} onClick={() => void loadDataset()}>
+              {loading ? 'Loading…' : 'Load'}
+            </Button>
+          </div>
+          {loadBlock && <p className="text-xs text-amber-300">Only a Platform engineer can load a dataset folder. Switch role to use this.</p>}
+          {!loadBlock && <p className="text-xs text-slate-400">Loading a folder resets all incidents and replayed data.</p>}
+          {loadError && <ErrorNote error={loadError} />}
+          {loaded && <p className="rounded-lg border border-emerald-400/40 bg-emerald-950/50 px-3 py-2 text-sm text-emerald-200" role="status">{loaded}</p>}
         </div>
         <ErrorNote error={list.error} />
         {list.data && scenarios.length === 0 && (
